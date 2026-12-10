@@ -63,10 +63,11 @@ function analyzeCodeContext(content: string, line: number, column: number, fileN
   const lines = content.split("\n")
   const currentLine = lines[line] || ""
 
-  // Get surrounding context (10 lines before and after)
-  const contextRadius = 10
-  const startLine = Math.max(0, line - contextRadius)
-  const endLine = Math.min(lines.length, line + contextRadius)
+  // Keep context small (~5 lines) to stay within 300-600 token budget
+  const beforeRadius = 5
+  const afterRadius = 3
+  const startLine = Math.max(0, line - beforeRadius)
+  const endLine = Math.min(lines.length, line + afterRadius)
 
   const beforeContext = lines.slice(startLine, line).join("\n")
   const afterContext = lines.slice(line + 1, endLine).join("\n")
@@ -99,57 +100,63 @@ function analyzeCodeContext(content: string, line: number, column: number, fileN
  * Build AI prompt based on context
  */
 function buildPrompt(context: CodeContext, suggestionType: string): string {
-  return `You are an expert code completion assistant. Generate a ${suggestionType} suggestion.
+  // Minimal fill-in-the-middle prompt to stay within 300-600 input tokens
+  const before = context.beforeContext
+  const cursorLine = context.currentLine
+  const prefix = cursorLine.substring(0, context.cursorPosition.column)
+  const suffix = cursorLine.substring(context.cursorPosition.column)
+  const after = context.afterContext
 
-Language: ${context.language}
-Framework: ${context.framework}
-
-Context:
-${context.beforeContext}
-${context.currentLine.substring(0, context.cursorPosition.column)}|CURSOR|${context.currentLine.substring(context.cursorPosition.column)}
-${context.afterContext}
-
-Analysis:
-- In Function: ${context.isInFunction}
-- In Class: ${context.isInClass}
-- After Comment: ${context.isAfterComment}
-- Incomplete Patterns: ${context.incompletePatterns.join(", ") || "None"}
-
-Instructions:
-1. Provide only the code that should be inserted at the cursor
-2. Maintain proper indentation and style
-3. Follow ${context.language} best practices
-4. Make the suggestion contextually appropriate
-
-Generate suggestion:`
+  return `[${context.language}] Complete the code at <CURSOR>. Output ONLY the inserted code.
+${before}
+${prefix}<CURSOR>${suffix}
+${after}`
 }
 
 /**
- * Generate suggestion using AI service
+ * Generate suggestion using Groq AI service
  */
 async function generateSuggestion(prompt: string): Promise<string> {
   try {
-    // Replace this with your actual AI service call
-    const response = await fetch("http://localhost:11434/api/generate", {
+    const apiKey = process.env.GROQ_API_KEY
+    if (!apiKey) {
+      console.error("GROQ_API_KEY is not set in environment variables")
+      return "// AI suggestion unavailable - API key missing"
+    }
+
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
       body: JSON.stringify({
-        model: "codellama:latest",
-        prompt,
+        model: "openai/gpt-oss-120b",
+        messages: [
+          {
+            role: "system",
+            content: "Complete the code at <CURSOR>. Reply with ONLY the code to insert. No markdown, no explanations.",
+          },
+          {
+            role: "user",
+            content: prompt,
+          },
+        ],
+        temperature: 0.2,
+        max_tokens: 64,
         stream: false,
-        options: {
-          temperature: 0.7,
-          max_tokens: 300,
-        },
+        // GPT-OSS specific: keep reasoning minimal for inline completions
+        reasoning_effort: "low",
       }),
     })
 
     if (!response.ok) {
-      throw new Error(`AI service error: ${response.statusText}`)
+      const errorBody = await response.text()
+      throw new Error(`Groq API error (${response.status}): ${errorBody}`)
     }
 
     const data = await response.json()
-    let suggestion = data.response
+    let suggestion = data.choices?.[0]?.message?.content ?? ""
 
     // Clean up the suggestion
     if (suggestion.includes("```")) {

@@ -428,10 +428,10 @@ export const PlaygroundEditor = ({
           clearTimeout(suggestionTimeoutRef.current)
         }
 
-        // Trigger suggestion with a delay
+        // Trigger suggestion with 600ms debounce
         suggestionTimeoutRef.current = setTimeout(() => {
           onTriggerSuggestion("completion", editor)
-        }, 300)
+        }, 600)
       }
     })
 
@@ -472,11 +472,12 @@ export const PlaygroundEditor = ({
           change.text === ":" || // Object property
           change.text === ";" // Statement end
         ) {
+          // 600ms debounce for keystroke-triggered suggestions
           setTimeout(() => {
             if (editorRef.current && !currentSuggestionRef.current && !suggestionLoading) {
               onTriggerSuggestion("completion", editor)
             }
-          }, 100) // Small delay to let the change settle
+          }, 600) // Match recommended debounce
         }
       }
     })

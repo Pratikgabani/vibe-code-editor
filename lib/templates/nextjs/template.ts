@@ -72,10 +72,9 @@ export const nextjsTemplate: TemplateDefinition = {
       },
       {
         filename: "next.config",
-        fileExtension: "ts",
-        content: `import type { NextConfig } from 'next';
-
-const nextConfig: NextConfig = {};
+        fileExtension: "mjs",
+        content: `/** @type {import('next').NextConfig} */
+const nextConfig = {};
 
 export default nextConfig;`,
       },

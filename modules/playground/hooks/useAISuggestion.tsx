@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 
 interface AISuggestionsState {
   suggestion: string | null;
@@ -25,12 +25,30 @@ export const useAISuggestions = (): UseAISuggestionsReturn => {
     isEnabled: true,
   });
 
+  // Keep a ref in sync with state so callbacks can read fresh values
+  // without needing setState updater functions (which cause issues
+  // when side effects inside them trigger additional state updates).
+  const stateRef = useRef(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  // Concurrency guard: only 1 completion request in-flight at a time
+  const abortControllerRef = useRef<AbortController | null>(null);
+
   const toggleEnabled = useCallback(() => {
     console.log("Toggling AI suggestions");
     setState((prev) => ({ ...prev, isEnabled: !prev.isEnabled }));
   }, []);
 
   const fetchSuggestion = useCallback(async (type: string, editor: any) => {
+    // Abort any in-flight request before starting a new one
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     console.log("Fetching AI suggestion...");
     console.log("AI Suggestions Enabled:", state.isEnabled);
     console.log("Editor Instance Available:", !!editor);
@@ -73,6 +91,7 @@ export const useAISuggestions = (): UseAISuggestionsReturn => {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
+            signal: controller.signal,
           });
 
           if (!response.ok) {
@@ -97,7 +116,9 @@ export const useAISuggestions = (): UseAISuggestionsReturn => {
             console.warn("No suggestion received from API.");
             setState((prev) => ({ ...prev, isLoading: false }));
           }
-        } catch (error) {
+        } catch (error: any) {
+          // Silently ignore aborted requests (superseded by a newer one)
+          if (error?.name === "AbortError") return;
           console.error("Error fetching code suggestion:", error);
           setState((prev) => ({ ...prev, isLoading: false }));
         }
@@ -109,34 +130,38 @@ export const useAISuggestions = (): UseAISuggestionsReturn => {
 
   const acceptSuggestion = useCallback(
     (editor: any, monaco: any) => {
-      setState((currentState) => {
-        if (!currentState.suggestion || !currentState.position || !editor || !monaco) {
-          return currentState;
-        }
+      // Read current state snapshot to perform side effects outside setState
+      const currentState = stateRef.current;
 
-        const { line, column } = currentState.position;
-        const sanitizedSuggestion = currentState.suggestion.replace(/^\d+:\s*/gm, "");
+      if (!currentState.suggestion || !currentState.position || !editor || !monaco) {
+        return;
+      }
 
-        editor.executeEdits("", [
-          {
-            range: new monaco.Range(line, column, line, column),
-            text: sanitizedSuggestion,
-            forceMoveMarkers: true,
-          },
-        ]);
+      const { line, column } = currentState.position;
+      const sanitizedSuggestion = currentState.suggestion.replace(/^\d+:\s*/gm, "");
 
-        // Clear decorations
-        if (editor && currentState.decoration.length > 0) {
-          editor.deltaDecorations(currentState.decoration, []);
-        }
+      // Perform editor side effects BEFORE setState to avoid
+      // triggering setState (via onChange -> updateFileContent) during render
+      editor.executeEdits("", [
+        {
+          range: new monaco.Range(line, column, line, column),
+          text: sanitizedSuggestion,
+          forceMoveMarkers: true,
+        },
+      ]);
 
-        return {
-          ...currentState,
-          suggestion: null,
-          position: null,
-          decoration: [],
-        };
-      });
+      // Clear decorations
+      if (editor && currentState.decoration.length > 0) {
+        editor.deltaDecorations(currentState.decoration, []);
+      }
+
+      // Now update state (no side effects here)
+      setState((prev) => ({
+        ...prev,
+        suggestion: null,
+        position: null,
+        decoration: [],
+      }));
     },
     []
   );
