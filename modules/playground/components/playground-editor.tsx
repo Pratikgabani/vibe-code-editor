@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef, useEffect, useCallback, useState } from "react"
+import { useRef, useEffect, useCallback, useState, forwardRef, useImperativeHandle } from "react"
 import Editor, { type Monaco } from "@monaco-editor/react"
 import type { editor as MonacoEditorNS, IDisposable, languages, Position, CancellationToken } from "monaco-editor"
 import { X } from "lucide-react"
@@ -13,6 +13,11 @@ import {
 } from "@/modules/playground/lib/editor-config"
 import { formatFileName } from "@/modules/playground/lib/path-utils"
 import { evaluateEditCompletionTrigger } from "@/modules/playground/lib/ai-rate-limit"
+import {
+  applyCodeToEditorInstance,
+  type ApplyCodeInput,
+  type ApplyCodeOutcome,
+} from "@/modules/playground/lib/ai-chat-utils"
 import type { AIErrorKind } from "@/modules/playground/lib/ai-suggestion-controller"
 import type { FetchSuggestionContext } from "@/modules/playground/hooks/useAISuggestion"
 import type { TemplateFile } from "@/modules/playground/lib/path-to-json"
@@ -103,13 +108,32 @@ interface PlaygroundEditorProps {
   isAIEnabled?: boolean
 }
 
+export interface EditorActiveSnapshot {
+  playgroundId: string
+  fileId: string
+  filePath: string
+  fileName: string
+  language: string
+  modelUri: string
+  content: string
+  cursorLine: number
+  cursorColumn: number
+  selectedText: string
+  hasSelection: boolean
+}
+
+export interface PlaygroundEditorHandle {
+  getSnapshot: () => EditorActiveSnapshot | null
+  applyCode: (request: ApplyCodeInput) => ApplyCodeOutcome
+}
+
 interface PendingSuggestion {
   text: string
   position: { line: number; column: number }
   id: string
 }
 
-export const PlaygroundEditor = ({
+export const PlaygroundEditor = forwardRef<PlaygroundEditorHandle, PlaygroundEditorProps>(({
   playgroundId,
   activeFileId,
   openFileIds,
@@ -127,7 +151,7 @@ export const PlaygroundEditor = ({
   onRejectSuggestion,
   onTriggerSuggestion,
   isAIEnabled = true,
-}: PlaygroundEditorProps) => {
+}, ref) => {
   const editorRef = useRef<EditorInstance | null>(null)
   const monacoRef = useRef<Monaco | null>(null)
   const disposablesRef = useRef<IDisposable[]>([])
@@ -210,6 +234,60 @@ export const PlaygroundEditor = ({
       acceptResetTimeoutRef.current = null
     }
   }, [])
+
+  useImperativeHandle(ref, () => ({
+    getSnapshot: () => {
+      const editor = editorRef.current
+      const model = editor?.getModel()
+      const currentFileId = activeFileIdRef.current
+      const currentPlaygroundId = playgroundIdRef.current
+      if (!editor || !model || !currentFileId || !currentPlaygroundId) {
+        return null
+      }
+
+      const pos = editor.getPosition()
+      const selection = editor.getSelection()
+      const hasSelection = Boolean(selection && !selection.isEmpty())
+      const selectedText =
+        hasSelection && selection ? model.getValueInRange(selection) : ""
+      const formattedName = getActiveFileName() || currentFileId
+
+      return {
+        playgroundId: currentPlaygroundId,
+        fileId: currentFileId,
+        filePath: currentFileId,
+        fileName: formattedName,
+        language: model.getLanguageId(),
+        modelUri: model.uri.toString(),
+        content: model.getValue(),
+        cursorLine: Math.max(0, (pos?.lineNumber ?? 1) - 1),
+        cursorColumn: Math.max(0, (pos?.column ?? 1) - 1),
+        selectedText,
+        hasSelection,
+      }
+    },
+    applyCode: (request: ApplyCodeInput) => {
+      const editor = editorRef.current
+      const monaco = monacoRef.current
+      if (!editor || !monaco) {
+        return {
+          ok: false,
+          reason: "editor-unavailable",
+          message: "Open a file in the editor before applying code.",
+        }
+      }
+
+      return applyCodeToEditorInstance({
+        editor,
+        currentPlaygroundId: playgroundIdRef.current,
+        currentFileId: activeFileIdRef.current,
+        currentFilePath: activeFileIdRef.current ?? undefined,
+        currentFileName: getActiveFileName(),
+        createRange: (sL, sC, eL, eC) => new monaco.Range(sL, sC, eL, eC),
+        request,
+      })
+    },
+  }), [getActiveFileName])
 
   const hideInlineSuggestion = useCallback(() => {
     pendingSuggestionRef.current = null
@@ -756,4 +834,6 @@ export const PlaygroundEditor = ({
       />
     </div>
   )
-}
+})
+
+PlaygroundEditor.displayName = "PlaygroundEditor"

@@ -1,127 +1,143 @@
 "use client";
 
-import { useState } from "react";
+import React, { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Drawer,
-  DrawerClose,
-  DrawerContent,
-  DrawerDescription,
-  DrawerFooter,
-  DrawerHeader,
-  DrawerTitle,
-  DrawerTrigger,
-} from "@/components/ui/drawer";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
-import { 
-  Bot, 
-  Code, 
-  FileText, 
-  Import, 
+import {
+  Bot,
+  FileText,
   Loader2,
   Power,
   PowerOff,
-  Braces,
-  Variable
 } from "lucide-react";
-import React from "react";
 import { cn } from "@/lib/utils";
-// import { AIChatSidePanel } from "@/features/ai-chat/components/ai-chat-sidepanel";
-
+import { AIChatSidePanel } from "@/modules/playground/components/ai-chat-sidepanel";
+import type { ChatMessage, MessageEditorTarget } from "@/modules/playground/lib/ai-chat-controller";
+import type {
+  ActiveFileChatContext,
+  ApplyCodeInput,
+  ApplyCodeOutcome,
+} from "@/modules/playground/lib/ai-chat-utils";
+import type { EditorActiveSnapshot } from "@/modules/playground/components/playground-editor";
 
 interface ToggleAIProps {
+  playgroundId: string;
   isEnabled: boolean;
   onToggle: (value: boolean) => void;
-  
   suggestionLoading: boolean;
   loadingProgress?: number;
   activeFeature?: string;
+  messages: ChatMessage[];
+  isChatStreaming: boolean;
+  chatError: string | null;
+  chatCooldownUntil: number | null;
+  onSendMessage: (
+    message: string,
+    activeFile?: ActiveFileChatContext,
+    editorTarget?: MessageEditorTarget
+  ) => Promise<unknown>;
+  onStopGeneration: () => void;
+  onRetryLastMessage: (
+    activeFile?: ActiveFileChatContext,
+    editorTarget?: MessageEditorTarget
+  ) => Promise<unknown>;
+  onClearConversation: () => void;
+  onDismissChatError: () => void;
+  getEditorSnapshot: () => EditorActiveSnapshot | null;
+  onApplyCode: (request: ApplyCodeInput) => ApplyCodeOutcome;
+  onInsertTerminalCommand: (command: string) => void;
+  activeFileFallback?: {
+    filePath: string;
+    fileName: string;
+    language: string;
+    content: string;
+  } | null;
 }
 
 const ToggleAI: React.FC<ToggleAIProps> = ({
+  playgroundId,
   isEnabled,
   onToggle,
-
   suggestionLoading,
   loadingProgress = 0,
   activeFeature,
+  messages,
+  isChatStreaming,
+  chatError,
+  chatCooldownUntil,
+  onSendMessage,
+  onStopGeneration,
+  onRetryLastMessage,
+  onClearConversation,
+  onDismissChatError,
+  getEditorSnapshot,
+  onApplyCode,
+  onInsertTerminalCommand,
+  activeFileFallback,
 }) => {
   const [isChatOpen, setIsChatOpen] = useState(false);
-
-  // Dummy handler for code insertion from AI chat panel
-  const handleInsertCode = (code: string, fileName?: string, position?: { line: number; column: number }) => {
-    // TODO: Implement actual code insertion logic
-    // For now, just log the code and info
-    console.log("Insert code:", { code, fileName, position });
-    // You can add your integration with the editor here
-  };
-
-  // Dummy handler for running code from AI chat panel
-  const handleRunCode = (code: string, language: string) => {
-    console.log("Run code:", { code, language });
-  };
-
-  // Dummy activeFile and cursorPosition for demonstration
-  const activeFile = { name: "example.ts", content: "// file content" };
-  const cursorPosition = { line: 1, column: 1 };
 
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger>
-          <Button 
-            size="sm" 
-            variant={isEnabled ? "default" : "outline"}
-            className={cn(
-              "relative gap-2 h-8 px-3 text-sm font-medium transition-all duration-200",
-              isEnabled 
-                ? "bg-zinc-900 hover:bg-zinc-800 text-zinc-50 border-zinc-800 dark:bg-zinc-50 dark:hover:bg-zinc-200 dark:text-zinc-900 dark:border-zinc-200" 
-                : "bg-background hover:bg-accent text-foreground border-border",
-              suggestionLoading && "opacity-75"
-            )}
-            onClick={(e) => e.preventDefault()}
-          >
-            {suggestionLoading ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Bot className="h-4 w-4" />
-            )}
-            <span>AI</span>
-            {isEnabled ? (
-              <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
-            ) : (
-              <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse" />
-            )}
-          </Button>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              size="sm"
+              variant={isEnabled ? "default" : "outline"}
+              className={cn(
+                "relative h-8 gap-2 px-3 text-sm font-medium transition-all duration-200",
+                isEnabled
+                  ? "border-zinc-800 bg-zinc-900 text-zinc-50 hover:bg-zinc-800 dark:border-zinc-200 dark:bg-zinc-50 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                  : "border-border bg-background text-foreground hover:bg-accent",
+                (suggestionLoading || isChatStreaming) && "opacity-75"
+              )}
+            />
+          }
+        >
+          {suggestionLoading || isChatStreaming ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Bot className="h-4 w-4" />
+          )}
+          <span>AI</span>
+          {isEnabled ? (
+            <div className="h-2 w-2 animate-pulse rounded-full bg-green-500" />
+          ) : (
+            <div className="h-2 w-2 animate-pulse rounded-full bg-red-500" />
+          )}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-72">
-          <DropdownMenuLabel className="flex items-center justify-between py-2">
-            <div className="flex items-center gap-2">
-              <Bot className="h-4 w-4 text-muted-foreground" />
-              <span className="text-sm font-medium">AI Assistant</span>
-            </div>
-            <Badge 
-              variant="outline" 
-              className={cn(
-                "text-xs",
-                isEnabled 
-                  ? "bg-zinc-900 text-zinc-50 border-zinc-800 dark:bg-zinc-50 dark:text-zinc-900 dark:border-zinc-200" 
-                  : "bg-muted text-muted-foreground"
-              )}
-            >
-              {isEnabled ? "Active" : "Inactive"}
-            </Badge>
-          </DropdownMenuLabel>
-          
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="flex items-center justify-between py-2">
+              <div className="flex items-center gap-2">
+                <Bot className="h-4 w-4 text-muted-foreground" />
+                <span className="text-sm font-medium">AI Assistant</span>
+              </div>
+              <Badge
+                variant="outline"
+                className={cn(
+                  "text-xs",
+                  isEnabled
+                    ? "border-zinc-800 bg-zinc-900 text-zinc-50 dark:border-zinc-200 dark:bg-zinc-50 dark:text-zinc-900"
+                    : "bg-muted text-muted-foreground"
+                )}
+              >
+                {isEnabled ? "Active" : "Inactive"}
+              </Badge>
+            </DropdownMenuLabel>
+          </DropdownMenuGroup>
+
           {suggestionLoading && activeFeature && (
             <div className="px-3 pb-3">
               <div className="space-y-2">
@@ -129,21 +145,18 @@ const ToggleAI: React.FC<ToggleAIProps> = ({
                   <span>{activeFeature}</span>
                   <span>{Math.round(loadingProgress)}%</span>
                 </div>
-                <Progress 
-                  value={loadingProgress} 
-                  className="h-1.5"
-                />
+                <Progress value={loadingProgress} className="h-1.5" />
               </div>
             </div>
           )}
-          
+
           <DropdownMenuSeparator />
-          
-          <DropdownMenuItem 
+
+          <DropdownMenuItem
             onClick={() => onToggle(!isEnabled)}
-            className="py-2.5 cursor-pointer"
+            className="cursor-pointer py-2.5"
           >
-            <div className="flex items-center justify-between w-full">
+            <div className="flex w-full items-center justify-between">
               <div className="flex items-center gap-3">
                 {isEnabled ? (
                   <Power className="h-4 w-4 text-muted-foreground" />
@@ -155,31 +168,35 @@ const ToggleAI: React.FC<ToggleAIProps> = ({
                     {isEnabled ? "Disable" : "Enable"} AI
                   </div>
                   <div className="text-xs text-muted-foreground">
-                    Toggle AI assistance
+                    Toggle AI inline autocomplete
                   </div>
                 </div>
               </div>
-              <div className={cn(
-                "w-8 h-4 rounded-full border transition-all duration-200 relative",
-                isEnabled 
-                  ? "bg-zinc-900 border-zinc-900 dark:bg-zinc-50 dark:border-zinc-50" 
-                  : "bg-muted border-border"
-              )}>
-                <div className={cn(
-                  "w-3 h-3 rounded-full bg-background transition-all duration-200 absolute top-0.5",
-                  isEnabled ? "left-4" : "left-0.5"
-                )} />
+              <div
+                className={cn(
+                  "relative h-4 w-8 rounded-full border transition-all duration-200",
+                  isEnabled
+                    ? "border-zinc-900 bg-zinc-900 dark:border-zinc-50 dark:bg-zinc-50"
+                    : "border-border bg-muted"
+                )}
+              >
+                <div
+                  className={cn(
+                    "absolute top-0.5 h-3 w-3 rounded-full bg-background transition-all duration-200",
+                    isEnabled ? "left-4" : "left-0.5"
+                  )}
+                />
               </div>
             </div>
           </DropdownMenuItem>
-          
+
           <DropdownMenuSeparator />
-          
-          <DropdownMenuItem 
+
+          <DropdownMenuItem
             onClick={() => setIsChatOpen(true)}
-            className="py-2.5 cursor-pointer"
+            className="cursor-pointer py-2.5"
           >
-            <div className="flex items-center gap-3 w-full">
+            <div className="flex w-full items-center gap-3">
               <FileText className="h-4 w-4 text-muted-foreground" />
               <div>
                 <div className="text-sm font-medium">Open Chat</div>
@@ -192,17 +209,24 @@ const ToggleAI: React.FC<ToggleAIProps> = ({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* <AIChatSidePanel
+      <AIChatSidePanel
+        playgroundId={playgroundId}
         isOpen={isChatOpen}
         onClose={() => setIsChatOpen(false)}
-        onInsertCode={handleInsertCode}
-        onRunCode={handleRunCode}
-        activeFileName={activeFile?.name}
-        activeFileContent={activeFile?.content}
-        activeFileLanguage="TypeScript" // Assuming TypeScript as the language
-        cursorPosition={cursorPosition}
-        theme="dark"
-      /> */}
+        messages={messages}
+        isStreaming={isChatStreaming}
+        error={chatError}
+        cooldownUntil={chatCooldownUntil}
+        onSendMessage={onSendMessage}
+        onStopGeneration={onStopGeneration}
+        onRetryLastMessage={onRetryLastMessage}
+        onClearConversation={onClearConversation}
+        onDismissError={onDismissChatError}
+        getEditorSnapshot={getEditorSnapshot}
+        onApplyCode={onApplyCode}
+        onInsertTerminalCommand={onInsertTerminalCommand}
+        activeFileFallback={activeFileFallback}
+      />
     </>
   );
 };

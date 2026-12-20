@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { AuthError, requireAuthenticatedUser } from "@/lib/playground-access"
-import { createCooldownTracker } from "@/modules/playground/lib/ai-rate-limit"
+import { serverGroqCooldownTracker } from "@/lib/ai-server-rate-limit"
 
 const isDev = process.env.NODE_ENV !== "production"
 
@@ -13,12 +13,9 @@ const MAX_FILE_CONTENT_CHARS = 120_000
 const MAX_CURSOR_COORD = 500_000
 
 /**
- * Lightweight per-process cooldown guard protecting the configured GROQ_API_KEY
- * against repeated bursts during an active 429 window.
- * Note: module-level state applies to this Node server process only and is not a
- * globally distributed rate limiter across multiple server instances.
+ * Shared provider-wide cooldown guard imported from @/lib/ai-server-rate-limit.
  */
-const serverCooldownTracker = createCooldownTracker()
+const serverCooldownTracker = serverGroqCooldownTracker
 
 interface CodeSuggestionRequest {
   fileContent: string

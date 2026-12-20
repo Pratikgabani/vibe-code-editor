@@ -32,6 +32,7 @@ interface WebContainerPreviewProps {
   onRetryBoot?: () => Promise<void>;
   isVisible?: boolean;
   forceResetup?: boolean;
+  onTerminalReady?: (handle: TerminalRef | null) => void;
 }
 
 const WebContainerPreview: React.FC<WebContainerPreviewProps> = ({
@@ -47,6 +48,7 @@ const WebContainerPreview: React.FC<WebContainerPreviewProps> = ({
   onRetryBoot,
   isVisible = true,
   forceResetup = false,
+  onTerminalReady,
 }) => {
   const [currentStep, setCurrentStep] = useState(0);
   const totalSteps = 4;
@@ -54,6 +56,13 @@ const WebContainerPreview: React.FC<WebContainerPreviewProps> = ({
   const [isSetupInProgress, setIsSetupInProgress] = useState(false);
 
   const terminalRef = useRef<TerminalRef | null>(null);
+  const assignTerminalRef = useCallback(
+    (handle: TerminalRef | null) => {
+      terminalRef.current = handle;
+      onTerminalReady?.(handle);
+    },
+    [onTerminalReady]
+  );
   const startedSessionKeyRef = useRef<string>("");
   const activeProcessesRef = useRef<Set<TrackedProcess>>(new Set());
   const activeUnsubscribersRef = useRef<Set<() => void>>(new Set());
@@ -363,7 +372,7 @@ const WebContainerPreview: React.FC<WebContainerPreviewProps> = ({
       {/* Persistent Single Terminal Instance (never unmounted between loading, preview, or error states) */}
       <div className="h-64 border-t p-2 shrink-0">
         <TerminalComponent
-          ref={terminalRef}
+          ref={assignTerminalRef}
           playgroundId={playgroundId}
           sessionId={sessionId}
           isVisible={isVisible}

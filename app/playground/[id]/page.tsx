@@ -40,12 +40,17 @@ import {
 } from "@/components/ui/resizable";
 import { usePanelRef } from "react-resizable-panels";
 import WebContainerPreview from "@/modules/webcontainers/components/webcontainer-preview";
+import type { TerminalRef } from "@/modules/webcontainers/components/terminal";
 import {LoadingStep} from "@/modules/playground/components/loadingStep";
-import {PlaygroundEditor}  from "@/modules/playground/components/playground-editor";
+import {
+  PlaygroundEditor,
+  type PlaygroundEditorHandle,
+} from "@/modules/playground/components/playground-editor";
 import ToggleAI from "@/modules/playground/components/toggle-ai";
 import { useFileExplorer } from "@/modules/playground/hooks/useFileExplorer";
 import { usePlayground } from "@/modules/playground/hooks/usePlayground";
 import { useAISuggestions } from "@/modules/playground/hooks/useAISuggestion";
+import { useAIChat } from "@/modules/playground/hooks/useAIChat";
 import { useWebContainer } from "@/modules/webcontainers/hooks/useWebContainer";
 import type { TemplateFolder } from "@/modules/playground/lib/path-to-json";
 import { buildSaveBatchTree } from "@/modules/playground/lib/workspace-save";
@@ -53,7 +58,12 @@ import {
   createAsyncOperationQueue,
   formatFileName,
 } from "@/modules/playground/lib/path-utils";
-import { getSaveShortcutAction } from "@/modules/playground/lib/editor-config";
+import {
+  sanitizeTerminalCommand,
+  type ApplyCodeInput,
+  type ApplyCodeOutcome,
+} from "@/modules/playground/lib/ai-chat-utils";
+import { getEditorLanguage, getSaveShortcutAction } from "@/modules/playground/lib/editor-config";
 import { ConfirmationDialog } from "@/modules/playground/components/dialogs/confirmation-dialog";
 
 const MainPlaygroundPage: React.FC = () => {
@@ -82,6 +92,9 @@ const MainPlaygroundPage: React.FC = () => {
     saveTemplateData,
   } = usePlayground(id);
   const aiSuggestions = useAISuggestions();
+  const aiChat = useAIChat(id);
+  const editorHandleRef = useRef<PlaygroundEditorHandle | null>(null);
+  const terminalHandleRef = useRef<TerminalRef | null>(null);
   const {
     playgroundId: explorerPlaygroundId,
     templateData: explorerTemplateData,
@@ -417,6 +430,80 @@ const MainPlaygroundPage: React.FC = () => {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
+  const handleGetEditorSnapshot = useCallback(() => {
+    return editorHandleRef.current?.getSnapshot() ?? null;
+  }, []);
+
+  const handleApplyChatCode = useCallback(
+    (request: ApplyCodeInput): ApplyCodeOutcome => {
+      if (!editorHandleRef.current) {
+        return {
+          ok: false,
+          reason: "editor-unavailable",
+          message: "Open a file in the editor before applying code.",
+        };
+      }
+      return editorHandleRef.current.applyCode(request);
+    },
+    []
+  );
+
+  const handleTerminalReady = useCallback((handle: TerminalRef | null) => {
+    terminalHandleRef.current = handle;
+  }, []);
+
+  const handleInsertTerminalCommand = useCallback(
+    (rawCommand: string) => {
+      const sanitized = sanitizeTerminalCommand(rawCommand);
+      if (!sanitized.ok) {
+        toast.add({ type: "error", title: sanitized.error });
+        return;
+      }
+
+      if (!isPreviewVisible) {
+        previewPanelRef.current?.expand();
+        setIsPreviewVisible(true);
+      }
+
+      const terminal = terminalHandleRef.current;
+      if (!terminal) {
+        toast.add({
+          type: "error",
+          title: "Terminal is not ready yet. Copy the command instead.",
+        });
+        return;
+      }
+
+      const inserted = terminal.insertCommand(sanitized.command);
+      if (!inserted) {
+        toast.add({
+          type: "error",
+          title: "Unable to pre-fill command in terminal.",
+        });
+        return;
+      }
+
+      toast.add({
+        type: "info",
+        title: "Command inserted in terminal — press Enter to run.",
+      });
+    },
+    [isPreviewVisible, previewPanelRef]
+  );
+
+  const activeFileFallback = React.useMemo(() => {
+    if (!activeFile) return null;
+    const formattedName = formatFileName(activeFile.filename, activeFile.fileExtension);
+    return {
+      filePath: activeFile.id,
+      fileName: formattedName,
+      language: activeFile.fileExtension
+        ? getEditorLanguage(activeFile.fileExtension)
+        : "plaintext",
+      content: activeFile.content,
+    };
+  }, [activeFile]);
+
   // Error state
   if (error) {
     return (
@@ -564,9 +651,23 @@ const MainPlaygroundPage: React.FC = () => {
                 </Tooltip>
 
                 <ToggleAI
+                  playgroundId={id}
                   isEnabled={aiSuggestions.isEnabled}
                   onToggle={aiSuggestions.toggleEnabled}
                   suggestionLoading={aiSuggestions.isLoading}
+                  messages={aiChat.messages}
+                  isChatStreaming={aiChat.isStreaming}
+                  chatError={aiChat.error}
+                  chatCooldownUntil={aiChat.cooldownUntil}
+                  onSendMessage={aiChat.sendMessage}
+                  onStopGeneration={aiChat.stopGeneration}
+                  onRetryLastMessage={aiChat.retryLastMessage}
+                  onClearConversation={aiChat.clearConversation}
+                  onDismissChatError={aiChat.dismissError}
+                  getEditorSnapshot={handleGetEditorSnapshot}
+                  onApplyCode={handleApplyChatCode}
+                  onInsertTerminalCommand={handleInsertTerminalCommand}
+                  activeFileFallback={activeFileFallback}
                 />
 
                 <DropdownMenu>
@@ -647,6 +748,7 @@ const MainPlaygroundPage: React.FC = () => {
                     {/* Monaco Editor */}
                     <div className="flex-1 min-h-0">
                       <PlaygroundEditor
+                        ref={editorHandleRef}
                         playgroundId={id}
                         activeFileId={activeFileId}
                         openFileIds={openFileIds}
@@ -704,6 +806,7 @@ const MainPlaygroundPage: React.FC = () => {
                   onRetryBoot={retryBoot}
                   isVisible={isPreviewVisible}
                   forceResetup={false}
+                  onTerminalReady={handleTerminalReady}
                 />
               </ResizablePanel>
             </ResizablePanelGroup>

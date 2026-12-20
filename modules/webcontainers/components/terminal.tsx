@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Search, Copy, Trash2, Download } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { sanitizeTerminalCommand } from "@/modules/playground/lib/ai-chat-utils";
 import { webContainerManager, type TrackedProcess } from "@/modules/webcontainers/lib/webcontainer-manager";
 
 interface TerminalProps {
@@ -33,6 +34,7 @@ export interface TerminalRef {
   clearTerminal: () => void;
   focusTerminal: () => void;
   fitTerminal: () => void;
+  insertCommand: (command: string) => boolean;
 }
 
 const TERMINAL_THEMES = {
@@ -191,6 +193,24 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
     },
     fitTerminal: () => {
       scheduleFit(20);
+    },
+    insertCommand: (command: string) => {
+      if (!mountedRef.current || !term.current) {
+        return false;
+      }
+      const sanitized = sanitizeTerminalCommand(command);
+      if (!sanitized.ok) {
+        return false;
+      }
+
+      const prevLength = currentLine.current.length;
+      term.current.write("\r$ " + " ".repeat(prevLength) + "\r$ ");
+      term.current.write(sanitized.command);
+      currentLine.current = sanitized.command;
+      cursorPosition.current = sanitized.command.length;
+      historyIndex.current = -1;
+      term.current.focus();
+      return true;
     },
   }), [clearTerminal, scheduleFit]);
 
