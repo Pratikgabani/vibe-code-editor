@@ -534,9 +534,10 @@ const MainPlaygroundPage: React.FC = () => {
                         onRejectSuggestion={(editor) =>
                           aiSuggestions.rejectSuggestion(editor)
                         }
-                        onTriggerSuggestion={(type, editor) =>
-                          aiSuggestions.fetchSuggestion(type, editor)
+                        onTriggerSuggestion={(type, editor, fileName) =>
+                          aiSuggestions.fetchSuggestion(type, editor, fileName)
                         }
+                        isAIEnabled={aiSuggestions.isEnabled}
                       />
                     </ResizablePanel>
 

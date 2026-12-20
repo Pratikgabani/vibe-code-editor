@@ -1,4 +1,10 @@
 import { useState, useRef, useCallback, useEffect } from "react";
+import type { editor as MonacoEditorNS } from "monaco-editor";
+import type { Monaco } from "@monaco-editor/react";
+
+const isDev = process.env.NODE_ENV !== "production";
+
+type EditorInstance = MonacoEditorNS.IStandaloneCodeEditor;
 
 interface AISuggestionsState {
   suggestion: string | null;
@@ -6,14 +12,21 @@ interface AISuggestionsState {
   position: { line: number; column: number } | null;
   decoration: string[];
   isEnabled: boolean;
+  error: string | null;
 }
 
 interface UseAISuggestionsReturn extends AISuggestionsState {
   toggleEnabled: () => void;
-  fetchSuggestion: (type: string, editor: any) => Promise<void>;
-  acceptSuggestion: (editor: any, monaco: any) => void;
-  rejectSuggestion: (editor: any) => void;
-  clearSuggestion: (editor: any) => void;
+  fetchSuggestion: (type: string, editor: EditorInstance | null, fileName?: string) => Promise<void>;
+  acceptSuggestion: (editor?: EditorInstance | null, monaco?: Monaco | null) => void;
+  rejectSuggestion: (editor?: EditorInstance | null) => void;
+  clearSuggestion: (editor?: EditorInstance | null) => void;
+}
+
+function devLog(message: string, meta?: Record<string, unknown>) {
+  if (isDev) {
+    console.log(`[useAISuggestions] ${message}`, meta ?? "");
+  }
 }
 
 export const useAISuggestions = (): UseAISuggestionsReturn => {
@@ -23,175 +36,262 @@ export const useAISuggestions = (): UseAISuggestionsReturn => {
     position: null,
     decoration: [],
     isEnabled: true,
+    error: null,
   });
 
-  // Keep a ref in sync with state so callbacks can read fresh values
-  // without needing setState updater functions (which cause issues
-  // when side effects inside them trigger additional state updates).
-  const stateRef = useRef(state);
-  useEffect(() => {
-    stateRef.current = state;
-  }, [state]);
-
-  // Concurrency guard: only 1 completion request in-flight at a time
+  const isEnabledRef = useRef(state.isEnabled);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
 
-  const toggleEnabled = useCallback(() => {
-    console.log("Toggling AI suggestions");
-    setState((prev) => ({ ...prev, isEnabled: !prev.isEnabled }));
+  useEffect(() => {
+    isEnabledRef.current = state.isEnabled;
+  }, [state.isEnabled]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
   }, []);
 
-  const fetchSuggestion = useCallback(async (type: string, editor: any) => {
-    // Abort any in-flight request before starting a new one
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
+  const toggleEnabled = useCallback(() => {
+    const nextEnabled = !isEnabledRef.current;
+    isEnabledRef.current = nextEnabled;
+    devLog("Toggling AI suggestions", { enabled: nextEnabled });
+
+    if (!nextEnabled) {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      requestSeqRef.current += 1;
+      setState((prev) => ({
+        ...prev,
+        isEnabled: false,
+        isLoading: false,
+        suggestion: null,
+        position: null,
+        decoration: [],
+        error: null,
+      }));
+      return;
     }
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
 
-    console.log("Fetching AI suggestion...");
-    console.log("AI Suggestions Enabled:", state.isEnabled);
-    console.log("Editor Instance Available:", !!editor);
+    setState((prev) => ({ ...prev, isEnabled: true, error: null }));
+  }, []);
 
-    // Use functional state update to get fresh state
-    setState((currentState) => {
-      if (!currentState.isEnabled) {
-        console.warn("AI suggestions are disabled.");
-        return currentState;
+  const fetchSuggestion = useCallback(
+    async (type: string, editor: EditorInstance | null, fileName?: string) => {
+      if (!isEnabledRef.current) {
+        devLog("Skipping fetch - AI suggestions disabled");
+        return;
       }
 
       if (!editor) {
-        console.warn("Editor instance is not available.");
-        return currentState;
+        devLog("Skipping fetch - editor instance unavailable");
+        return;
       }
 
       const model = editor.getModel();
       const cursorPosition = editor.getPosition();
 
       if (!model || !cursorPosition) {
-        console.warn("Editor model or cursor position is not available.");
-        return currentState;
-      }
-
-      // Set loading state immediately
-      const newState = { ...currentState, isLoading: true };
-
-      // Perform the async operation
-      (async () => {
-        try {
-          const payload = {
-            fileContent: model.getValue(),
-            cursorLine: cursorPosition.lineNumber - 1,
-            cursorColumn: cursorPosition.column - 1,
-            suggestionType: type,
-          };
-          console.log("Request payload:", payload);
-
-          const response = await fetch("/api/code-completion", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-            signal: controller.signal,
-          });
-
-          if (!response.ok) {
-            throw new Error(`API responded with status ${response.status}`);
-          }
-
-          const data = await response.json();
-          console.log("API response:", data);
-
-          if (data.suggestion) {
-            const suggestionText = data.suggestion.trim();
-            setState((prev) => ({
-              ...prev,
-              suggestion: suggestionText,
-              position: {
-                line: cursorPosition.lineNumber,
-                column: cursorPosition.column,
-              },
-              isLoading: false,
-            }));
-          } else {
-            console.warn("No suggestion received from API.");
-            setState((prev) => ({ ...prev, isLoading: false }));
-          }
-        } catch (error: any) {
-          // Silently ignore aborted requests (superseded by a newer one)
-          if (error?.name === "AbortError") return;
-          console.error("Error fetching code suggestion:", error);
-          setState((prev) => ({ ...prev, isLoading: false }));
-        }
-      })();
-
-      return newState;
-    });
-  }, []); // Remove state.isEnabled from dependencies to prevent stale closures
-
-  const acceptSuggestion = useCallback(
-    (editor: any, monaco: any) => {
-      // Read current state snapshot to perform side effects outside setState
-      const currentState = stateRef.current;
-
-      if (!currentState.suggestion || !currentState.position || !editor || !monaco) {
+        devLog("Skipping fetch - editor model or cursor position unavailable");
         return;
       }
 
-      const { line, column } = currentState.position;
-      const sanitizedSuggestion = currentState.suggestion.replace(/^\d+:\s*/gm, "");
+      const fileContent = model.getValue();
+      const language = model.getLanguageId();
 
-      // Perform editor side effects BEFORE setState to avoid
-      // triggering setState (via onChange -> updateFileContent) during render
-      editor.executeEdits("", [
-        {
-          range: new monaco.Range(line, column, line, column),
-          text: sanitizedSuggestion,
-          forceMoveMarkers: true,
-        },
-      ]);
-
-      // Clear decorations
-      if (editor && currentState.decoration.length > 0) {
-        editor.deltaDecorations(currentState.decoration, []);
+      // Abort any previous in-flight request before issuing a new one
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
       }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const reqId = ++requestSeqRef.current;
 
-      // Now update state (no side effects here)
+      devLog("Editor content captured & request initiated", {
+        reqId,
+        fileName: fileName || "unknown",
+        language: language || "unknown",
+        line: cursorPosition.lineNumber,
+        column: cursorPosition.column,
+        contentLength: fileContent.length,
+      });
+
       setState((prev) => ({
         ...prev,
-        suggestion: null,
-        position: null,
-        decoration: [],
+        isLoading: true,
+        error: null,
       }));
+
+      const timeoutId = setTimeout(() => {
+        controller.abort();
+      }, 16000);
+
+      try {
+        const payload = {
+          fileContent,
+          cursorLine: cursorPosition.lineNumber - 1,
+          cursorColumn: cursorPosition.column - 1,
+          suggestionType: type,
+          fileName,
+          language,
+        };
+
+        const response = await fetch("/api/code-completion", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        // Ignore stale or aborted responses
+        if (reqId !== requestSeqRef.current || controller.signal.aborted) {
+          return;
+        }
+
+        if (!response.ok) {
+          let errMessage = `API responded with status ${response.status}`;
+          let errStage = "api-response";
+          try {
+            const errBody = await response.json();
+            if (errBody?.error) errMessage = errBody.error;
+            if (errBody?.stage) errStage = errBody.stage;
+          } catch {
+            // Response body wasn't JSON (e.g. HTML redirect on auth failure)
+          }
+
+          console.error("[useAISuggestions] failure", {
+            stage: errStage,
+            status: response.status,
+            message: errMessage,
+          });
+
+          setState((prev) => ({
+            ...prev,
+            isLoading: false,
+            suggestion: null,
+            position: null,
+            error: errMessage,
+          }));
+          return;
+        }
+
+        const data = await response.json();
+
+        if (reqId !== requestSeqRef.current || controller.signal.aborted) {
+          return;
+        }
+
+        const rawSuggestion =
+          typeof data?.suggestion === "string" ? data.suggestion.replace(/\r/g, "") : "";
+
+        if (
+          rawSuggestion.trim().length > 0 &&
+          !rawSuggestion.startsWith("// AI suggestion unavailable")
+        ) {
+          devLog("Suggestion received from API", {
+            reqId,
+            length: rawSuggestion.length,
+            line: cursorPosition.lineNumber,
+            column: cursorPosition.column,
+          });
+
+          setState((prev) => ({
+            ...prev,
+            suggestion: rawSuggestion,
+            position: {
+              line: cursorPosition.lineNumber,
+              column: cursorPosition.column,
+            },
+            isLoading: false,
+            error: null,
+          }));
+        } else {
+          devLog("Empty suggestion received from API", {
+            reqId,
+            finishReason: data?.metadata?.finishReason ?? null,
+          });
+          setState((prev) => ({
+            ...prev,
+            suggestion: null,
+            position: null,
+            isLoading: false,
+            error: null,
+          }));
+        }
+      } catch (error: unknown) {
+        if (error instanceof Error && error.name === "AbortError") {
+          devLog("Request aborted (superseded or cancelled)", { reqId });
+          if (reqId === requestSeqRef.current) {
+            setState((prev) => (prev.isLoading ? { ...prev, isLoading: false } : prev));
+          }
+          return;
+        }
+
+        const message = error instanceof Error ? error.message : "Failed to fetch AI suggestion";
+        console.error("[useAISuggestions] failure", {
+          stage: "network-fetch",
+          status: 0,
+          message,
+        });
+
+        if (reqId === requestSeqRef.current) {
+          setState((prev) => ({
+            ...prev,
+            isLoading: false,
+            error: message,
+          }));
+        }
+      } finally {
+        clearTimeout(timeoutId);
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+      }
     },
-    []
+    [],
   );
 
-  const rejectSuggestion = useCallback((editor: any) => {
-    setState((currentState) => {
-      if (editor && currentState.decoration.length > 0) {
-        editor.deltaDecorations(currentState.decoration, []);
-      }
-      return {
-        ...currentState,
-        suggestion: null,
-        position: null,
-        decoration: [],
-      };
-    });
+  // State cleanup only: Monaco's inline completion controller
+  // performs the single text edit so we never insert the suggestion twice.
+  const acceptSuggestion = useCallback(() => {
+    devLog("Suggestion accepted");
+    requestSeqRef.current += 1;
+    setState((prev) => ({
+      ...prev,
+      suggestion: null,
+      position: null,
+      decoration: [],
+      isLoading: false,
+      error: null,
+    }));
   }, []);
 
-  const clearSuggestion = useCallback((editor: any) => {
-    setState((currentState) => {
-      if (editor && currentState.decoration.length > 0) {
-        editor.deltaDecorations(currentState.decoration, []);
-      }
-      return {
-        ...currentState,
-        suggestion: null,
-        position: null,
-        decoration: [],
-      };
-    });
+  const rejectSuggestion = useCallback(() => {
+    devLog("Suggestion rejected");
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    requestSeqRef.current += 1;
+    setState((prev) => ({
+      ...prev,
+      suggestion: null,
+      position: null,
+      decoration: [],
+      isLoading: false,
+    }));
+  }, []);
+
+  const clearSuggestion = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    requestSeqRef.current += 1;
+    setState((prev) => ({
+      ...prev,
+      suggestion: null,
+      position: null,
+      decoration: [],
+      isLoading: false,
+    }));
   }, []);
 
   return {
