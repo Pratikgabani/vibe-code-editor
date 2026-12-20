@@ -1,13 +1,23 @@
 "use client"
 
-import { useRef, useEffect, useCallback } from "react"
+import { useRef, useEffect, useCallback, useState } from "react"
 import Editor, { type Monaco } from "@monaco-editor/react"
 import type { editor as MonacoEditorNS, IDisposable, languages, Position, CancellationToken } from "monaco-editor"
-import { configureMonaco, defaultEditorOptions, getEditorLanguage } from "@/modules/playground/lib/editor-config"
+import { X } from "lucide-react"
+import {
+  buildPlaygroundModelPath,
+  configureMonaco,
+  defaultEditorOptions,
+  getEditorLanguage,
+  getPlaygroundModelPrefix,
+} from "@/modules/playground/lib/editor-config"
+import { formatFileName } from "@/modules/playground/lib/path-utils"
+import { evaluateEditCompletionTrigger } from "@/modules/playground/lib/ai-rate-limit"
+import type { AIErrorKind } from "@/modules/playground/lib/ai-suggestion-controller"
+import type { FetchSuggestionContext } from "@/modules/playground/hooks/useAISuggestion"
 import type { TemplateFile } from "@/modules/playground/lib/path-to-json"
 
 const isDev = process.env.NODE_ENV !== "production"
-const DEBOUNCE_DELAY_MS = 600
 
 type EditorInstance = MonacoEditorNS.IStandaloneCodeEditor
 
@@ -17,16 +27,79 @@ function devLog(message: string, meta?: Record<string, unknown>) {
   }
 }
 
+function AIErrorStatusBadge({
+  error,
+  errorKind,
+  cooldownUntil,
+  onDismiss,
+}: {
+  error: string
+  errorKind?: AIErrorKind | null
+  cooldownUntil?: number | null
+  onDismiss?: () => void
+}) {
+  const [tickNow, setTickNow] = useState<number>(() => Date.now())
+
+  useEffect(() => {
+    if (!cooldownUntil) return
+    const timer = setInterval(() => {
+      setTickNow(Date.now())
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [cooldownUntil])
+
+  const remainingSeconds =
+    cooldownUntil && cooldownUntil > tickNow
+      ? Math.max(1, Math.ceil((cooldownUntil - tickNow) / 1000))
+      : 0
+
+  const label =
+    errorKind === "rate-limit" && remainingSeconds > 0
+      ? `AI rate-limited (${remainingSeconds}s)`
+      : error
+
+  return (
+    <div
+      role="status"
+      className="absolute top-2 right-2 z-10 max-w-xs bg-amber-100 dark:bg-amber-950/90 border border-amber-300 dark:border-amber-800 px-2.5 py-1 rounded text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2 shadow-sm"
+    >
+      <span className="truncate">{label}</span>
+      {onDismiss && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss AI error"
+          className="hover:opacity-75 shrink-0"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
+    </div>
+  )
+}
+
 interface PlaygroundEditorProps {
+  playgroundId?: string
+  activeFileId?: string | null
+  openFileIds?: string[]
   activeFile: TemplateFile | undefined
   content: string
-  onContentChange: (value: string) => void
+  onContentChange: (value: string, fileId?: string) => void
   suggestion: string | null
   suggestionLoading: boolean
   suggestionPosition: { line: number; column: number } | null
+  suggestionError?: string | null
+  suggestionErrorKind?: AIErrorKind | null
+  suggestionCooldownUntil?: number | null
+  onDismissSuggestionError?: () => void
   onAcceptSuggestion: (editor: EditorInstance, monaco: Monaco) => void
   onRejectSuggestion: (editor: EditorInstance) => void
-  onTriggerSuggestion: (type: string, editor: EditorInstance, fileName?: string) => void
+  onTriggerSuggestion: (
+    type: string,
+    editor: EditorInstance,
+    fileName?: string,
+    context?: FetchSuggestionContext
+  ) => void
   isAIEnabled?: boolean
 }
 
@@ -37,12 +110,19 @@ interface PendingSuggestion {
 }
 
 export const PlaygroundEditor = ({
+  playgroundId,
+  activeFileId,
+  openFileIds,
   activeFile,
   content,
   onContentChange,
   suggestion,
   suggestionLoading,
   suggestionPosition,
+  suggestionError,
+  suggestionErrorKind,
+  suggestionCooldownUntil,
+  onDismissSuggestionError,
   onAcceptSuggestion,
   onRejectSuggestion,
   onTriggerSuggestion,
@@ -56,11 +136,16 @@ export const PlaygroundEditor = ({
   const handledIdsRef = useRef<Set<string>>(new Set())
   const isAcceptingSuggestionRef = useRef(false)
   const suggestionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const acceptResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Keep fresh refs for callbacks & reactive props used inside Monaco mount listeners
   const activeFileRef = useRef(activeFile)
+  const playgroundIdRef = useRef(playgroundId)
+  const activeFileIdRef = useRef(activeFileId)
+  const openFileIdsRef = useRef(openFileIds)
   const suggestionLoadingRef = useRef(suggestionLoading)
   const isAIEnabledRef = useRef(isAIEnabled)
+  const onContentChangeRef = useRef(onContentChange)
   const onAcceptSuggestionRef = useRef(onAcceptSuggestion)
   const onRejectSuggestionRef = useRef(onRejectSuggestion)
   const onTriggerSuggestionRef = useRef(onTriggerSuggestion)
@@ -70,12 +155,28 @@ export const PlaygroundEditor = ({
   }, [activeFile])
 
   useEffect(() => {
+    playgroundIdRef.current = playgroundId
+  }, [playgroundId])
+
+  useEffect(() => {
+    activeFileIdRef.current = activeFileId
+  }, [activeFileId])
+
+  useEffect(() => {
+    openFileIdsRef.current = openFileIds
+  }, [openFileIds])
+
+  useEffect(() => {
     suggestionLoadingRef.current = suggestionLoading
   }, [suggestionLoading])
 
   useEffect(() => {
     isAIEnabledRef.current = isAIEnabled
   }, [isAIEnabled])
+
+  useEffect(() => {
+    onContentChangeRef.current = onContentChange
+  }, [onContentChange])
 
   useEffect(() => {
     onAcceptSuggestionRef.current = onAcceptSuggestion
@@ -92,13 +193,21 @@ export const PlaygroundEditor = ({
   const getActiveFileName = useCallback(() => {
     const file = activeFileRef.current
     if (!file) return undefined
-    return file.fileExtension ? `${file.filename}.${file.fileExtension}` : file.filename
+    const formatted = formatFileName(file.filename, file.fileExtension)
+    return formatted || undefined
   }, [])
 
   const clearPendingTimer = useCallback(() => {
     if (suggestionTimeoutRef.current) {
       clearTimeout(suggestionTimeoutRef.current)
       suggestionTimeoutRef.current = null
+    }
+  }, [])
+
+  const clearAcceptResetTimer = useCallback(() => {
+    if (acceptResetTimeoutRef.current) {
+      clearTimeout(acceptResetTimeoutRef.current)
+      acceptResetTimeoutRef.current = null
     }
   }, [])
 
@@ -149,7 +258,7 @@ export const PlaygroundEditor = ({
     }
   }, [suggestion, suggestionPosition])
 
-  // Clear pending timers and stale suggestions when switching files
+  // Clear pending timers and stale suggestions when switching files or projects
   useEffect(() => {
     clearPendingTimer()
     if (pendingSuggestionRef.current || suggestionLoadingRef.current) {
@@ -158,7 +267,7 @@ export const PlaygroundEditor = ({
         onRejectSuggestionRef.current(editorRef.current)
       }
     }
-  }, [activeFile?.filename, activeFile?.fileExtension, clearPendingTimer, hideInlineSuggestion])
+  }, [playgroundId, activeFileId, activeFile?.filename, activeFile?.fileExtension, clearPendingTimer, hideInlineSuggestion])
 
   // If AI gets toggled off, clear timers and hide any active suggestion
   useEffect(() => {
@@ -168,18 +277,30 @@ export const PlaygroundEditor = ({
     }
   }, [isAIEnabled, clearPendingTimer, hideInlineSuggestion])
 
+  const resolveLanguageForFile = useCallback((file: TemplateFile | undefined) => {
+    if (!file) return "plaintext"
+    if (file.fileExtension) {
+      return getEditorLanguage(file.fileExtension)
+    }
+    const lowerName = file.filename.trim().toLowerCase()
+    if (lowerName === "dockerfile") return "dockerfile"
+    return getEditorLanguage("")
+  }, [])
+
   const updateEditorLanguage = useCallback((file: TemplateFile | undefined) => {
     if (!file || !monacoRef.current || !editorRef.current) return
     const model = editorRef.current.getModel()
     if (!model) return
 
-    const language = getEditorLanguage(file.fileExtension || "")
+    const language = resolveLanguageForFile(file)
+    if (model.getLanguageId() === language) return
+
     try {
       monacoRef.current.editor.setModelLanguage(model, language)
     } catch (error) {
       console.warn("Failed to set editor language:", error)
     }
-  }, [])
+  }, [resolveLanguageForFile])
 
   const handleEditorDidMount = (editor: EditorInstance, monaco: Monaco) => {
     editorRef.current = editor
@@ -192,25 +313,14 @@ export const PlaygroundEditor = ({
     }
     disposablesRef.current = []
 
-    editor.updateOptions({
-      ...(defaultEditorOptions as unknown as MonacoEditorNS.IStandaloneEditorConstructionOptions),
-      inlineSuggest: {
-        enabled: true,
-        mode: "prefix",
-        suppressSuggestions: false,
-      },
-      suggest: {
-        preview: false,
-        showInlineDetails: false,
-        insertMode: "replace",
-      },
-      quickSuggestions: {
-        other: true,
-        comments: false,
-        strings: false,
-      },
-      cursorSmoothCaretAnimation: "on",
+    const disposeListener = editor.onDidDispose(() => {
+      if (editorRef.current === editor) {
+        editorRef.current = null
+      }
     })
+    disposablesRef.current.push(disposeListener)
+
+    editor.updateOptions(defaultEditorOptions)
 
     configureMonaco(monaco)
 
@@ -225,11 +335,13 @@ export const PlaygroundEditor = ({
       devLog("Suggestion accepted", { id: suggestionId })
       isAcceptingSuggestionRef.current = true
       clearPendingTimer()
+      clearAcceptResetTimer()
       pendingSuggestionRef.current = null
       activeItemRef.current = null
       onAcceptSuggestionRef.current(editor, monaco)
 
-      setTimeout(() => {
+      acceptResetTimeoutRef.current = setTimeout(() => {
+        acceptResetTimeoutRef.current = null
         isAcceptingSuggestionRef.current = false
       }, 150)
     }
@@ -379,7 +491,11 @@ export const PlaygroundEditor = ({
       if (!isAIEnabledRef.current) return
       clearPendingTimer()
       devLog("AI suggestion trigger activated (Ctrl+Space)")
-      onTriggerSuggestionRef.current("completion", editor, getActiveFileName())
+      const fileName = getActiveFileName()
+      onTriggerSuggestionRef.current("completion", editor, fileName, {
+        playgroundId: playgroundIdRef.current,
+        filePath: activeFileIdRef.current ?? fileName,
+      })
     })
 
     // Fallback Tab accept only when Monaco's built-in Tab skips indented line-start suggestions
@@ -488,9 +604,18 @@ export const PlaygroundEditor = ({
         }
       }
 
-      // Trigger completion after typing pause when the file has non-empty code
+      // Trigger completion after smart typing/deletion filter when file has non-empty code
       const currentValue = model.getValue()
       if (currentValue.trim().length === 0) {
+        return
+      }
+
+      const lineBeforeCursor = model.getValueInRange(
+        new monaco.Range(position.lineNumber, 1, position.lineNumber, position.column),
+      )
+      const triggerDecision = evaluateEditCompletionTrigger(e.changes, lineBeforeCursor)
+      if (!triggerDecision.shouldTrigger) {
+        devLog("Skipping auto-trigger", { reason: triggerDecision.reason })
         return
       }
 
@@ -498,31 +623,99 @@ export const PlaygroundEditor = ({
         if (!editorRef.current || !isAIEnabledRef.current || isAcceptingSuggestionRef.current) {
           return
         }
-        devLog("AI suggestion trigger activated (debounced typing)")
-        onTriggerSuggestionRef.current("completion", editorRef.current, getActiveFileName())
-      }, DEBOUNCE_DELAY_MS)
+        devLog("AI suggestion trigger activated (debounced typing)", {
+          reason: triggerDecision.reason,
+          delayMs: triggerDecision.delayMs,
+        })
+        const fileName = getActiveFileName()
+        onTriggerSuggestionRef.current("completion", editorRef.current, fileName, {
+          playgroundId: playgroundIdRef.current,
+          filePath: activeFileIdRef.current ?? fileName,
+        })
+      }, triggerDecision.delayMs)
     })
     disposablesRef.current.push(contentListener)
 
     updateEditorLanguage(activeFileRef.current)
   }
 
-  useEffect(() => {
-    updateEditorLanguage(activeFile)
-  }, [activeFile, updateEditorLanguage])
+  const activeFileName = activeFile?.filename
+  const activeFileExt = activeFile?.fileExtension
 
-  // Cleanup on unmount
+  useEffect(() => {
+    updateEditorLanguage(activeFileRef.current)
+  }, [activeFileId, activeFileName, activeFileExt, updateEditorLanguage])
+
+  // Dispose only obsolete models belonging to the current playground; keep all open/active models intact
+  const openFileIdsKey = (openFileIds ?? []).join("\0")
+
+  useEffect(() => {
+    const monaco = monacoRef.current
+    const editor = editorRef.current
+    if (!monaco || !playgroundId) return
+
+    const prefixUri = monaco.Uri.parse(getPlaygroundModelPrefix(playgroundId)).toString()
+    const activeModel = editor?.getModel() ?? null
+    const openUris = new Set(
+      (openFileIdsRef.current ?? []).map((fid) =>
+        monaco.Uri.parse(buildPlaygroundModelPath(playgroundId, fid)).toString()
+      )
+    )
+
+    for (const model of monaco.editor.getModels()) {
+      const modelUri = model.uri.toString()
+      if (
+        modelUri.startsWith(prefixUri) &&
+        !openUris.has(modelUri) &&
+        model !== activeModel
+      ) {
+        model.dispose()
+      }
+    }
+  }, [playgroundId, openFileIdsKey])
+
+  // Dispose models belonging to a previous project when switching playgroundId
+  useEffect(() => {
+    return () => {
+      const monaco = monacoRef.current
+      if (!monaco || !playgroundId) return
+
+      const prefixUri = monaco.Uri.parse(getPlaygroundModelPrefix(playgroundId)).toString()
+      const activeModel = editorRef.current?.getModel() ?? null
+      for (const model of monaco.editor.getModels()) {
+        if (model.uri.toString().startsWith(prefixUri) && model !== activeModel) {
+          model.dispose()
+        }
+      }
+    }
+  }, [playgroundId])
+
+  // Dispose listeners, commands, providers, and refs strictly on component unmount
   useEffect(() => {
     return () => {
       clearPendingTimer()
+      clearAcceptResetTimer()
+      pendingSuggestionRef.current = null
+      activeItemRef.current = null
+
       for (const d of disposablesRef.current) {
         d.dispose()
       }
       disposablesRef.current = []
+      editorRef.current = null
+      monacoRef.current = null
     }
-  }, [clearPendingTimer])
+  }, [clearPendingTimer, clearAcceptResetTimer])
+
+  const handleEditorChange = useCallback((value: string | undefined) => {
+    const targetFileId = activeFileIdRef.current ?? undefined
+    onContentChangeRef.current(value || "", targetFileId)
+  }, [])
 
   const hasActiveSuggestion = Boolean(suggestion && suggestionPosition && !suggestionLoading)
+  const modelPath = activeFileId
+    ? buildPlaygroundModelPath(playgroundId, activeFileId)
+    : undefined
 
   return (
     <div className="h-full relative">
@@ -542,13 +735,24 @@ export const PlaygroundEditor = ({
         </div>
       )}
 
+      {/* Non-intrusive error / rate-limit cooldown indicator */}
+      {!suggestionLoading && !hasActiveSuggestion && suggestionError && (
+        <AIErrorStatusBadge
+          error={suggestionError}
+          errorKind={suggestionErrorKind}
+          cooldownUntil={suggestionCooldownUntil}
+          onDismiss={onDismissSuggestionError}
+        />
+      )}
+
       <Editor
         height="100%"
+        path={modelPath}
         value={content}
-        onChange={(value) => onContentChange(value || "")}
+        onChange={handleEditorChange}
         onMount={handleEditorDidMount}
-        language={activeFile ? getEditorLanguage(activeFile.fileExtension || "") : "plaintext"}
-        options={defaultEditorOptions as unknown as MonacoEditorNS.IStandaloneEditorConstructionOptions}
+        language={resolveLanguageForFile(activeFile)}
+        options={defaultEditorOptions}
       />
     </div>
   )

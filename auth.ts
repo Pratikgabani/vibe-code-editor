@@ -1,17 +1,18 @@
 import NextAuth from "next-auth"
+import type { UserRole } from "@prisma/client"
 import {PrismaAdapter} from "@auth/prisma-adapter"
 import { db } from "./lib/db"
 import authConfig from "./auth.config"
-import {getUserById} from "@/modules/auth/actions/index"
+import { getAuthUserProfileById, syncJwtTokenClaims } from "@/lib/auth-user"
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   callbacks:{
     async signIn({user , account}){
-        if(!user || !account) return false
+        if(!user?.email || !account) return false
 
         const existingUser = await db.user.findUnique({
             where:{
-                email: user.email!
+                email: user.email
             }
         })
 
@@ -22,7 +23,6 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
                 name: user.name,
                 image: user.image,
                 accounts:{
-                    // @ts-ignore
                     create:{
                         type: account.type,
                         provider: account.provider,
@@ -33,7 +33,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
                         token_type: account.token_type,
                         scope: account.scope,
                         id_token: account.id_token,
-                        session_state: account.session_state
+                        session_state: typeof account.session_state === "string" ? account.session_state : undefined
                     }
                 }
             }
@@ -62,8 +62,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
                         token_type: account.token_type,
                         scope: account.scope,
                         id_token: account.id_token,
-                        // @ts-ignore
-                        session_state: account.session_state
+                        session_state: typeof account.session_state === "string" ? account.session_state : undefined
                     }
                 })
             }
@@ -71,18 +70,16 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
 
         return true
     },
-    async jwt({token}){
-        // this sub is the user id from the database, not the provider account id 
-        if(!token.sub) return token
-
-        const existingUser = await getUserById(token.sub)
-        if(!existingUser) return token
-
-        token.name = existingUser.name
-        token.email = existingUser.email
-        token.role = existingUser.role
-
-        return token
+    async jwt({ token, user, trigger }) {
+        // token.sub is the user id from the database, not the provider account id
+        return syncJwtTokenClaims({
+            token,
+            user: user as
+              | { name?: string | null; email?: string | null; role?: UserRole }
+              | undefined,
+            trigger,
+            lookupUserProfile: getAuthUserProfileById,
+        })
     },
     async session({session , token}){
         if(session.user && token.sub){

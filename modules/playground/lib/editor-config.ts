@@ -1,5 +1,62 @@
 import type { Monaco } from "@monaco-editor/react";
 
+type StandaloneEditorOptions = NonNullable<Parameters<Monaco["editor"]["create"]>[1]>;
+
+const configuredMonacos = new WeakSet<object>();
+
+export function getPlaygroundModelPrefix(playgroundId: string): string {
+  const safeProject = encodeURIComponent(playgroundId || "default");
+  return `/${safeProject}/`;
+}
+
+/**
+ * Builds a collision-safe, URI-encoded path string for @monaco-editor/react <Editor path={...}>
+ * scoped by playgroundId and canonical project-relative filePath.
+ */
+export function buildPlaygroundModelPath(
+  playgroundId: string | undefined,
+  filePath: string
+): string {
+  const prefix = getPlaygroundModelPrefix(playgroundId || "default");
+  const encodedSegments = filePath
+    .split("/")
+    .filter((seg) => seg.length > 0)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return `${prefix}${encodedSegments}`;
+}
+
+export interface SaveShortcutInput {
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  key: string;
+}
+
+export function getSaveShortcutAction(
+  event: SaveShortcutInput,
+  hasOpenDialog: boolean
+): { preventDefault: boolean; action: "save" | "save-all" | null } {
+  const isModifierPressed = event.ctrlKey || event.metaKey;
+  if (!isModifierPressed || event.altKey) {
+    return { preventDefault: false, action: null };
+  }
+
+  if (event.key.toLowerCase() !== "s") {
+    return { preventDefault: false, action: null };
+  }
+
+  if (hasOpenDialog) {
+    return { preventDefault: true, action: null };
+  }
+
+  return {
+    preventDefault: true,
+    action: event.shiftKey ? "save-all" : "save",
+  };
+}
+
 export const getEditorLanguage = (fileExtension: string): string => {
   const extension = fileExtension.toLowerCase();
   const languageMap: Record<string, string> = {
@@ -53,6 +110,11 @@ export const getEditorLanguage = (fileExtension: string): string => {
 };
 
 export const configureMonaco = (monaco: Monaco) => {
+  if (configuredMonacos.has(monaco as unknown as object)) {
+    return;
+  }
+  configuredMonacos.add(monaco as unknown as object);
+
   // Define a beautiful modern dark theme
   monaco.editor.defineTheme("modern-dark", {
     base: "vs-dark",
@@ -222,47 +284,53 @@ export const configureMonaco = (monaco: Monaco) => {
   // Set the theme
   monaco.editor.setTheme("modern-dark");
   
-  // Configure additional editor settings
-  monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions({
-    noSemanticValidation: false,
-    noSyntaxValidation: false,
-  });
-  
-  monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions({
-    noSemanticValidation: false,
-    noSyntaxValidation: false,
-  });
+  // Configure JS/TS defaults cleanly across Monaco 0.55.x (languages.typescript) and 0.57+ (monaco.typescript)
+  type DefaultsTarget = {
+    setDiagnosticsOptions: (opts: { noSemanticValidation: boolean; noSyntaxValidation: boolean }) => void;
+    setCompilerOptions: (opts: Record<string, unknown>) => void;
+  };
+  type TypeScriptNs = {
+    ScriptTarget: { Latest: number };
+    ModuleResolutionKind: { NodeJs: number };
+    ModuleKind: { ESNext: number };
+    JsxEmit: { ReactJSX: number };
+    javascriptDefaults?: DefaultsTarget;
+    typescriptDefaults?: DefaultsTarget;
+  };
 
-  // Set compiler options for better IntelliSense
-  monaco.languages.typescript.javascriptDefaults.setCompilerOptions({
-    target: monaco.languages.typescript.ScriptTarget.Latest,
-    allowNonTsExtensions: true,
-    moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
-    module: monaco.languages.typescript.ModuleKind.CommonJS,
-    noEmit: true,
-    esModuleInterop: true,
-    jsx: monaco.languages.typescript.JsxEmit.React,
-    reactNamespace: "React",
-    allowJs: true,
-    typeRoots: ["node_modules/@types"],
-  });
+  const tsNamespace =
+    (monaco as unknown as { typescript?: TypeScriptNs }).typescript ??
+    (monaco.languages as unknown as { typescript?: TypeScriptNs }).typescript;
 
-  monaco.languages.typescript.typescriptDefaults.setCompilerOptions({
-    target: monaco.languages.typescript.ScriptTarget.Latest,
-    allowNonTsExtensions: true,
-    moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
-    module: monaco.languages.typescript.ModuleKind.CommonJS,
-    noEmit: true,
-    esModuleInterop: true,
-    allowSyntheticDefaultImports: true,
-    jsx: monaco.languages.typescript.JsxEmit.React,
-    reactNamespace: "React",
-    allowJs: true,
-    typeRoots: ["node_modules/@types"],
-  });
+  if (tsNamespace) {
+    // Keep syntax errors visible while disabling semantic module-resolution errors
+    // since browser buffers do not mount workspace node_modules/@types into Monaco VFS.
+    const diagnosticsOptions = {
+      noSemanticValidation: true,
+      noSyntaxValidation: false,
+    };
+    const compilerOptions = {
+      target: tsNamespace.ScriptTarget.Latest,
+      allowNonTsExtensions: true,
+      moduleResolution: tsNamespace.ModuleResolutionKind.NodeJs,
+      module: tsNamespace.ModuleKind.ESNext,
+      noEmit: true,
+      esModuleInterop: true,
+      allowSyntheticDefaultImports: true,
+      jsx: tsNamespace.JsxEmit.ReactJSX,
+      reactNamespace: "React",
+      allowJs: true,
+      typeRoots: ["node_modules/@types"],
+    };
+
+    tsNamespace.javascriptDefaults?.setDiagnosticsOptions(diagnosticsOptions);
+    tsNamespace.typescriptDefaults?.setDiagnosticsOptions(diagnosticsOptions);
+    tsNamespace.javascriptDefaults?.setCompilerOptions(compilerOptions);
+    tsNamespace.typescriptDefaults?.setCompilerOptions(compilerOptions);
+  }
 };
 
-export const defaultEditorOptions = {
+export const defaultEditorOptions: StandaloneEditorOptions = {
   // Font settings
   fontSize: 14,
   fontFamily: "'JetBrains Mono', 'Fira Code', 'SF Mono', Consolas, 'Liberation Mono', Menlo, Courier, monospace",
@@ -309,17 +377,27 @@ export const defaultEditorOptions = {
   // Selection
   multiCursorModifier: "ctrlCmd",
   selectionHighlight: true,
-  occurrencesHighlight: true,
+  occurrencesHighlight: "singleFile",
   
-  // Suggestions
+  // Suggestions & Inline AI Ghost Text
   suggestOnTriggerCharacters: true,
   acceptSuggestionOnEnter: "on",
   tabCompletion: "on",
-  wordBasedSuggestions: true,
+  wordBasedSuggestions: "matchingDocuments",
   quickSuggestions: {
     other: true,
     comments: false,
     strings: false
+  },
+  inlineSuggest: {
+    enabled: true,
+    mode: "prefix",
+    suppressSuggestions: false
+  },
+  suggest: {
+    preview: false,
+    showInlineDetails: false,
+    insertMode: "replace"
   },
   
   // Formatting
@@ -333,8 +411,10 @@ export const defaultEditorOptions = {
   },
   
   // Guides
-  renderIndentGuides: true,
-  highlightActiveIndentGuide: true,
+  guides: {
+    indentation: true,
+    highlightActiveIndentation: true
+  },
   rulers: [80, 120],
   
   // Performance
@@ -346,7 +426,7 @@ export const defaultEditorOptions = {
   
   // Cursor
   cursorBlinking: "smooth",
-  cursorSmoothCaretAnimation: true,
+  cursorSmoothCaretAnimation: "on",
   cursorStyle: "line",
   cursorWidth: 2,
   
@@ -359,7 +439,7 @@ export const defaultEditorOptions = {
   
   // Hover
   hover: {
-    enabled: true,
+    enabled: "on",
     delay: 300,
     sticky: true
   },

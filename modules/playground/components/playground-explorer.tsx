@@ -46,6 +46,10 @@ import NewFolderDialog from "@/modules/playground/components/dialogs/new-folder-
 import NewFileDialog from "@/modules/playground/components/dialogs/new-file-dialog";
 import RenameFileDialog from "@/modules/playground/components/dialogs/rename-file-dialog";
 import { DeleteDialog } from "@/modules/playground/components/dialogs/delete-dialog";
+import {
+  formatFileName,
+  joinProjectPath,
+} from "@/modules/playground/lib/path-utils";
 
 interface TemplateFile {
   filename: string;
@@ -61,10 +65,23 @@ interface TemplateFolder {
 
 type TemplateItem = TemplateFile | TemplateFolder;
 
+function getExplorerItemKey(item: TemplateItem, parentPath: string, index: number): string {
+  if ("folderName" in item) {
+    try {
+      return `folder:${joinProjectPath(parentPath, item.folderName)}:${index}`;
+    } catch {
+      return `folder:${parentPath}:${item.folderName}:${index}`;
+    }
+  }
+  const fullName = formatFileName(item.filename, item.fileExtension);
+  return `file:${parentPath}/${fullName}:${index}`;
+}
+
 interface TemplateFileTreeProps {
   data: TemplateItem;
-  onFileSelect?: (file: TemplateFile) => void;
+  onFileSelect?: (file: TemplateFile, filePath?: string) => void;
   selectedFile?: TemplateFile;
+  selectedFileId?: string | null;
   title?: string;
   onAddFile?: (file: TemplateFile, parentPath: string) => void;
   onAddFolder?: (folder: TemplateFolder, parentPath: string) => void;
@@ -87,6 +104,7 @@ export function TemplateFileTree({
   data,
   onFileSelect,
   selectedFile,
+  selectedFileId,
   title = "Files Explorer",
   onAddFile,
   onAddFolder,
@@ -160,10 +178,11 @@ export function TemplateFileTree({
               {isRootFolder ? (
                 (data as TemplateFolder).items.map((child, index) => (
                   <TemplateNode
-                    key={index}
+                    key={getExplorerItemKey(child, "", index)}
                     item={child}
                     onFileSelect={onFileSelect}
                     selectedFile={selectedFile}
+                    selectedFileId={selectedFileId}
                     level={0}
                     path=""
                     onAddFile={onAddFile}
@@ -179,6 +198,7 @@ export function TemplateFileTree({
                   item={data}
                   onFileSelect={onFileSelect}
                   selectedFile={selectedFile}
+                  selectedFileId={selectedFileId}
                   level={0}
                   path=""
                   onAddFile={onAddFile}
@@ -212,8 +232,9 @@ export function TemplateFileTree({
 
 interface TemplateNodeProps {
   item: TemplateItem;
-  onFileSelect?: (file: TemplateFile) => void;
+  onFileSelect?: (file: TemplateFile, filePath?: string) => void;
   selectedFile?: TemplateFile;
+  selectedFileId?: string | null;
   level: number;
   path?: string;
   onAddFile?: (file: TemplateFile, parentPath: string) => void;
@@ -237,6 +258,7 @@ function TemplateNode({
   item,
   onFileSelect,
   selectedFile,
+  selectedFileId,
   level,
   path = "",
   onAddFile,
@@ -259,12 +281,16 @@ function TemplateNode({
 
   if (!isFolder) {
     const file = item as TemplateFile;
-    const fileName = file.fileExtension ? `${file.filename}.${file.fileExtension}` : file.filename;
+    const fileName = formatFileName(file.filename, file.fileExtension);
+    const filePath = path ? `${path}/${fileName}` : fileName;
 
-    const isSelected =
-      selectedFile &&
-      selectedFile.filename === file.filename &&
-      selectedFile.fileExtension === file.fileExtension;
+    const isSelected = selectedFileId
+      ? selectedFileId === filePath
+      : Boolean(
+          selectedFile &&
+            formatFileName(selectedFile.filename, selectedFile.fileExtension) === fileName &&
+            !path
+        );
 
     const handleRename = () => {
       setIsRenameDialogOpen(true);
@@ -289,7 +315,7 @@ function TemplateNode({
         <div className="flex items-center group">
           <SidebarMenuButton
             isActive={isSelected}
-            onClick={() => onFileSelect?.(file)}
+            onClick={() => onFileSelect?.(file, filePath)}
             className="flex-1"
           >
             <File className="h-4 w-4 mr-2 shrink-0" />
@@ -338,7 +364,7 @@ function TemplateNode({
           setIsOpen={setIsDeleteDialogOpen}
           onConfirm={confirmDelete}
           title="Delete File"
-          description={'Are you sure you want to delete "{fileName}"? This action cannot be undone.'}
+          description={"Are you sure you want to delete {item}? This action cannot be undone."}
           itemName={fileName}
           confirmLabel="Delete"
           cancelLabel="Cancel"
@@ -348,7 +374,7 @@ function TemplateNode({
   } else {
     const folder = item as TemplateFolder;
     const folderName = folder.folderName;
-    const currentPath = path ? '{path}/{folderName}' : folderName;
+    const currentPath = path ? `${path}/${folderName}` : folderName;
 
     const handleAddFile = () => {
       setIsNewFileDialogOpen(true);
@@ -459,10 +485,11 @@ function TemplateNode({
             <SidebarMenuSub>
               {folder.items.map((childItem, index) => (
                 <TemplateNode
-                  key={index}
+                  key={getExplorerItemKey(childItem, currentPath, index)}
                   item={childItem}
                   onFileSelect={onFileSelect}
                   selectedFile={selectedFile}
+                  selectedFileId={selectedFileId}
                   level={level + 1}
                   path={currentPath}
                   onAddFile={onAddFile}
@@ -501,7 +528,7 @@ function TemplateNode({
           setIsOpen={setIsDeleteDialogOpen}
           onConfirm={confirmDelete}
           title="Delete Folder"
-          description={'Are you sure you want to delete "{folderName}" and all its contents? This action cannot be undone.'}
+          description={"Are you sure you want to delete {item} and all its contents? This action cannot be undone."}
           itemName={folderName}
           confirmLabel="Delete"
           cancelLabel="Cancel"

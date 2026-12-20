@@ -1,4 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
+import { AuthError, requireAuthenticatedUser } from "@/lib/playground-access"
+import { createCooldownTracker } from "@/modules/playground/lib/ai-rate-limit"
 
 const isDev = process.env.NODE_ENV !== "production"
 
@@ -6,6 +8,17 @@ const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 const GROQ_MODEL = "openai/gpt-oss-120b"
 const GROQ_TIMEOUT_MS = 15000
 const MAX_COMPLETION_TOKENS = 512
+const MAX_REQUEST_BYTES = 160_000
+const MAX_FILE_CONTENT_CHARS = 120_000
+const MAX_CURSOR_COORD = 500_000
+
+/**
+ * Lightweight per-process cooldown guard protecting the configured GROQ_API_KEY
+ * against repeated bursts during an active 429 window.
+ * Note: module-level state applies to this Node server process only and is not a
+ * globally distributed rate limiter across multiple server instances.
+ */
+const serverCooldownTracker = createCooldownTracker()
 
 interface CodeSuggestionRequest {
   fileContent: string
@@ -43,35 +56,139 @@ export async function POST(request: NextRequest) {
   const startedAt = Date.now()
 
   try {
-    let body: CodeSuggestionRequest
     try {
-      body = await request.json()
+      await requireAuthenticatedUser()
+    } catch (error) {
+      if (error instanceof AuthError) {
+        logFailure("auth", 401, "Unauthorized")
+        return NextResponse.json(
+          { error: "Unauthorized", stage: "auth" },
+          { status: 401 },
+        )
+      }
+      throw error
+    }
+
+    const contentLengthHeader = request.headers.get("content-length")
+    if (contentLengthHeader) {
+      const declaredBytes = Number(contentLengthHeader)
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_REQUEST_BYTES) {
+        logFailure("validation", 413, "Request payload exceeds limit")
+        return NextResponse.json(
+          {
+            error: "Request payload exceeds maximum allowed size",
+            stage: "validation",
+            code: "PAYLOAD_TOO_LARGE",
+          },
+          { status: 413 },
+        )
+      }
+    }
+
+    let rawBodyText: string
+    try {
+      rawBodyText = await request.text()
+    } catch {
+      logFailure("validation", 400, "Failed to read request body")
+      return NextResponse.json(
+        { error: "Invalid request body", stage: "validation", code: "INVALID_INPUT" },
+        { status: 400 },
+      )
+    }
+
+    if (rawBodyText.length > MAX_REQUEST_BYTES) {
+      logFailure("validation", 413, "Request body exceeds byte budget")
+      return NextResponse.json(
+        {
+          error: "Request payload exceeds maximum allowed size",
+          stage: "validation",
+          code: "PAYLOAD_TOO_LARGE",
+        },
+        { status: 413 },
+      )
+    }
+
+    let body: Partial<CodeSuggestionRequest>
+    try {
+      body = JSON.parse(rawBodyText) as Partial<CodeSuggestionRequest>
     } catch {
       logFailure("validation", 400, "Malformed JSON request body")
       return NextResponse.json(
-        { error: "Invalid JSON request body", stage: "validation" },
+        { error: "Invalid JSON request body", stage: "validation", code: "INVALID_INPUT" },
+        { status: 400 },
+      )
+    }
+
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      logFailure("validation", 400, "Request body must be a JSON object")
+      return NextResponse.json(
+        { error: "Invalid request payload", stage: "validation", code: "INVALID_INPUT" },
         { status: 400 },
       )
     }
 
     const { fileContent, cursorLine, cursorColumn, suggestionType, fileName, language } = body
 
-    // Validate input (allow empty fileContent string for new files)
+    if (typeof fileContent !== "string") {
+      logFailure("validation", 400, "Invalid fileContent field")
+      return NextResponse.json(
+        { error: "Invalid input parameters", stage: "validation", code: "INVALID_INPUT" },
+        { status: 400 },
+      )
+    }
+
+    if (fileContent.length > MAX_FILE_CONTENT_CHARS) {
+      logFailure("validation", 413, "fileContent exceeds maximum character limit")
+      return NextResponse.json(
+        {
+          error: "File content exceeds maximum allowed completion size",
+          stage: "validation",
+          code: "PAYLOAD_TOO_LARGE",
+        },
+        { status: 413 },
+      )
+    }
+
+    // Validate remaining inputs (empty string fileContent is allowed for new files)
     if (
-      typeof fileContent !== "string" ||
       typeof cursorLine !== "number" ||
       !Number.isFinite(cursorLine) ||
       cursorLine < 0 ||
+      cursorLine > MAX_CURSOR_COORD ||
       typeof cursorColumn !== "number" ||
       !Number.isFinite(cursorColumn) ||
       cursorColumn < 0 ||
+      cursorColumn > MAX_CURSOR_COORD ||
       typeof suggestionType !== "string" ||
-      !suggestionType.trim()
+      !suggestionType.trim() ||
+      suggestionType.length > 64 ||
+      (fileName !== undefined && (typeof fileName !== "string" || fileName.length > 512)) ||
+      (language !== undefined && (typeof language !== "string" || language.length > 64))
     ) {
       logFailure("validation", 400, "Invalid input parameters")
       return NextResponse.json(
-        { error: "Invalid input parameters", stage: "validation" },
+        { error: "Invalid input parameters", stage: "validation", code: "INVALID_INPUT" },
         { status: 400 },
+      )
+    }
+
+    const remainingCooldownMs = serverCooldownTracker.getRemainingMs()
+    if (remainingCooldownMs > 0) {
+      const retryAfterSeconds = Math.max(1, Math.ceil(remainingCooldownMs / 1000))
+      logFailure("rate-limit", 429, "Blocked during active server cooldown")
+      return NextResponse.json(
+        {
+          error: "AI service is temporarily rate-limited. Please wait before trying again.",
+          stage: "rate-limit",
+          code: "RATE_LIMITED",
+          retryAfterMs: remainingCooldownMs,
+        },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": String(retryAfterSeconds),
+          },
+        },
       )
     }
 
@@ -95,9 +212,18 @@ export async function POST(request: NextRequest) {
 
     if (!result.ok) {
       logFailure(result.stage, result.status, result.error)
+      const headers: Record<string, string> = {}
+      if (result.status === 429 && result.retryAfterMs) {
+        headers["Retry-After"] = String(Math.max(1, Math.ceil(result.retryAfterMs / 1000)))
+      }
       return NextResponse.json(
-        { error: result.error, stage: result.stage },
-        { status: result.status },
+        {
+          error: result.error,
+          stage: result.stage,
+          code: result.code,
+          ...(result.retryAfterMs ? { retryAfterMs: result.retryAfterMs } : {}),
+        },
+        { status: result.status, headers },
       )
     }
 
@@ -210,7 +336,7 @@ function buildPrompt(context: CodeContext, suggestionType: string): string {
 
 type GenerationResult =
   | { ok: true; suggestion: string; finishReason: string | null }
-  | { ok: false; status: number; stage: string; error: string }
+  | { ok: false; status: number; stage: string; code: string; error: string; retryAfterMs?: number }
 
 /**
  * Generate suggestion using Groq AI service
@@ -226,7 +352,8 @@ async function generateSuggestion(
       ok: false,
       status: 503,
       stage: "provider-init",
-      error: "AI service is not configured (GROQ_API_KEY is missing)",
+      code: "CONFIG_MISSING",
+      error: "AI completion is not configured on the server.",
     }
   }
 
@@ -272,24 +399,43 @@ async function generateSuggestion(
     })
 
     if (!response.ok) {
-      let providerError = `Groq API responded with status ${response.status}`
-      try {
-        const errJson = await response.json()
-        if (errJson?.error?.message) {
-          providerError = `Groq API error (${response.status}): ${errJson.error.message}`
+      if (response.status === 429) {
+        const retryAfterHeader = response.headers.get("retry-after")
+        const retryAfterMs = serverCooldownTracker.recordRateLimit({ retryAfterHeader })
+        return {
+          ok: false,
+          status: 429,
+          stage: "rate-limit",
+          code: "RATE_LIMITED",
+          error: "AI service rate limit reached. Please wait before trying again.",
+          retryAfterMs,
         }
-      } catch {
-        // Ignore JSON parse error on error body
       }
 
-      const mappedStatus = response.status === 429 ? 429 : 502
+      if (response.status === 401 || response.status === 403) {
+        console.error("[code-completion] upstream provider authentication failure", {
+          status: response.status,
+        })
+        return {
+          ok: false,
+          status: 503,
+          stage: "provider-request",
+          code: "PROVIDER_AUTH_ERROR",
+          error: "AI completion provider credentials are invalid or unauthorized.",
+        }
+      }
+
+      console.error("[code-completion] upstream provider error", { status: response.status })
       return {
         ok: false,
-        status: mappedStatus,
+        status: 502,
         stage: "provider-request",
-        error: providerError,
+        code: "PROVIDER_UNAVAILABLE",
+        error: "AI completion service is temporarily unavailable.",
       }
     }
+
+    serverCooldownTracker.recordSuccess()
 
     const data = await response.json()
     const choice = data?.choices?.[0]
@@ -316,16 +462,17 @@ async function generateSuggestion(
         ok: false,
         status: isTimeout ? 504 : 499,
         stage: "provider-request",
+        code: isTimeout ? "TIMEOUT" : "ABORTED",
         error: isTimeout ? "AI request timed out" : "AI request aborted",
       }
     }
 
-    const message = error instanceof Error ? error.message : "Failed to reach AI provider"
     return {
       ok: false,
       status: 502,
       stage: "provider-request",
-      error: message,
+      code: "PROVIDER_UNAVAILABLE",
+      error: "Failed to reach AI completion service.",
     }
   }
 }
@@ -379,7 +526,12 @@ function cleanModelSuggestion(raw: string, context: CodeContext): string {
 // Helper functions for code analysis
 function detectLanguage(content: string, fileName?: string, explicitLanguage?: string): string {
   if (fileName) {
-    const ext = fileName.split(".").pop()?.toLowerCase()
+    const baseName = fileName.split("/").pop()?.toLowerCase() ?? ""
+    if (baseName === "dockerfile") return "Dockerfile"
+    if (baseName === "makefile") return "Makefile"
+    if (baseName === ".env" || baseName.startsWith(".env.")) return "Dotenv"
+
+    const ext = baseName.includes(".") ? baseName.split(".").pop()?.toLowerCase() : undefined
     const extMap: Record<string, string> = {
       ts: "TypeScript",
       tsx: "TypeScript (TSX)",

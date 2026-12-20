@@ -1,23 +1,23 @@
 import { TemplateFile, TemplateFolder } from "./path-to-json";
+import {
+  formatFileName,
+  getFolderByPath,
+  parseProjectPathSegments,
+} from "./path-utils";
 
 export function findFilePath(
   file: TemplateFile,
   folder: TemplateFolder,
   pathSoFar: string[] = []
 ): string | null {
+  const targetName = formatFileName(file.filename, file.fileExtension);
   for (const item of folder.items) {
     if ("folderName" in item) {
       const res = findFilePath(file, item, [...pathSoFar, item.folderName]);
       if (res) return res;
     } else {
-      if (
-        item.filename === file.filename &&
-        item.fileExtension === file.fileExtension
-      ) {
-        return [
-          ...pathSoFar,
-          item.filename + (item.fileExtension ? "." + item.fileExtension : ""),
-        ].join("/");
+      if (formatFileName(item.filename, item.fileExtension) === targetName) {
+        return [...pathSoFar, targetName].join("/");
       }
     }
   }
@@ -62,23 +62,66 @@ export async function longPoll<T>(
   }
 }
 
-  // Helper function to generate unique file ID
 /**
- * Generates a unique file ID based on file location in folder structure
- * @param file The template file
- * @param rootFolder The root template folder containing all files
- * @returns A unique file identifier including full path
+ * Generates a canonical relative file ID (e.g. "src/components/App.tsx" or "Dockerfile")
+ * from an explicit parent/file path or by locating the file in rootFolder.
  */
-export const generateFileId = (file: TemplateFile, rootFolder: TemplateFolder): string => {
-  // Find the file's path in the folder structure
-  const path = findFilePath(file, rootFolder)?.replace(/^\/+/, '') || '';
-  
-  // Handle empty/undefined file extension
-  const extension = file.fileExtension?.trim();
-  const extensionSuffix = extension ? `.${extension}` : '';
+export const generateFileId = (
+  file: TemplateFile,
+  rootFolder: TemplateFolder,
+  explicitPath?: string
+): string => {
+  if (explicitPath) {
+    return parseProjectPathSegments(explicitPath, { allowEmpty: false }).join("/");
+  }
+  const found = findFilePath(file, rootFolder);
+  if (found) {
+    return parseProjectPathSegments(found, { allowEmpty: false }).join("/");
+  }
+  return formatFileName(file.filename, file.fileExtension);
+};
 
-  // Combine path and filename
-  return path
-    ? `${path}/${file.filename}${extensionSuffix}`
-    : `${file.filename}${extensionSuffix}`;
+/**
+ * Updates a file's content inside a cloned TemplateFolder using its exact canonical relative path.
+ * Matches along folder segments so same-named files in other directories are untouched.
+ */
+export function updateFileContentInTreeByPath(
+  rootFolder: TemplateFolder,
+  filePath: string,
+  content: string
+): { updatedTree: TemplateFolder; updated: boolean } {
+  let normalizedParts: string[];
+  try {
+    normalizedParts = parseProjectPathSegments(filePath, { allowEmpty: false });
+  } catch {
+    return { updatedTree: rootFolder, updated: false };
+  }
+
+  const clonedRoot = JSON.parse(JSON.stringify(rootFolder)) as TemplateFolder;
+  const folderPath = normalizedParts.slice(0, -1).join("/");
+  const targetLeafName = normalizedParts[normalizedParts.length - 1];
+
+  let currentFolder: TemplateFolder;
+  try {
+    currentFolder = getFolderByPath(clonedRoot, folderPath);
+  } catch {
+    return { updatedTree: rootFolder, updated: false };
+  }
+
+  let matched = false;
+  currentFolder.items = currentFolder.items.map((item) => {
+    if ("filename" in item) {
+      const itemFullName = formatFileName(item.filename, item.fileExtension);
+      if (itemFullName === targetLeafName) {
+        matched = true;
+        return { ...item, content };
+      }
+    }
+    return item;
+  });
+
+  return {
+    updatedTree: matched ? clonedRoot : rootFolder,
+    updated: matched,
+  };
 }

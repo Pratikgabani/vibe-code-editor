@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState, useCallback, forwardRef, useImperativeHandle } from "react";
-import { Terminal } from "xterm";
+import { Terminal, type IDisposable } from "xterm";
 import { FitAddon } from "xterm-addon-fit";
 import { WebLinksAddon } from "xterm-addon-web-links";
 import { SearchAddon } from "xterm-addon-search";
@@ -10,269 +10,406 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Search, Copy, Trash2, Download } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { webContainerManager, type TrackedProcess } from "@/modules/webcontainers/lib/webcontainer-manager";
 
 interface TerminalProps {
   webcontainerUrl?: string;
+  playgroundId?: string;
+  sessionId?: number;
+  isVisible?: boolean;
   className?: string;
   theme?: "dark" | "light";
-  webContainerInstance?: any;
+  webContainerInstance?: {
+    spawn: (
+      cmd: string,
+      args: string[],
+      options?: { terminal?: { cols: number; rows: number } }
+    ) => Promise<TrackedProcess & { output: ReadableStream<string>; exit: Promise<number> }>;
+  } | null;
 }
 
-// Define the methods that will be exposed through the ref
 export interface TerminalRef {
-  writeToTerminal: (data: string) => void;
+  writeToTerminal: (data: string, targetSessionId?: number) => void;
   clearTerminal: () => void;
   focusTerminal: () => void;
+  fitTerminal: () => void;
 }
 
-const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({ 
-  webcontainerUrl, 
+const TERMINAL_THEMES = {
+  dark: {
+    background: "#09090B",
+    foreground: "#FAFAFA",
+    cursor: "#FAFAFA",
+    cursorAccent: "#09090B",
+    selection: "#27272A",
+    black: "#18181B",
+    red: "#EF4444",
+    green: "#22C55E",
+    yellow: "#EAB308",
+    blue: "#3B82F6",
+    magenta: "#A855F7",
+    cyan: "#06B6D4",
+    white: "#F4F4F5",
+    brightBlack: "#3F3F46",
+    brightRed: "#F87171",
+    brightGreen: "#4ADE80",
+    brightYellow: "#FDE047",
+    brightBlue: "#60A5FA",
+    brightMagenta: "#C084FC",
+    brightCyan: "#22D3EE",
+    brightWhite: "#FFFFFF",
+  },
+  light: {
+    background: "#FFFFFF",
+    foreground: "#18181B",
+    cursor: "#18181B",
+    cursorAccent: "#FFFFFF",
+    selection: "#E4E4E7",
+    black: "#18181B",
+    red: "#DC2626",
+    green: "#16A34A",
+    yellow: "#CA8A04",
+    blue: "#2563EB",
+    magenta: "#9333EA",
+    cyan: "#0891B2",
+    white: "#F4F4F5",
+    brightBlack: "#71717A",
+    brightRed: "#EF4444",
+    brightGreen: "#22C55E",
+    brightYellow: "#EAB308",
+    brightBlue: "#3B82F6",
+    brightMagenta: "#A855F7",
+    brightCyan: "#06B6D4",
+    brightWhite: "#FAFAFA",
+  },
+} as const;
+
+function parseCommandLine(input: string): string[] {
+  const tokens = input.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g);
+  if (!tokens) return [];
+  return tokens.map((token) => {
+    if (
+      (token.startsWith('"') && token.endsWith('"')) ||
+      (token.startsWith("'") && token.endsWith("'"))
+    ) {
+      return token.slice(1, -1);
+    }
+    return token;
+  });
+}
+
+const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
+  playgroundId = "",
+  sessionId = 0,
+  isVisible = true,
   className,
   theme = "dark",
-  webContainerInstance
+  webContainerInstance,
 }, ref) => {
   const terminalRef = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const fitAddon = useRef<FitAddon | null>(null);
   const searchAddon = useRef<SearchAddon | null>(null);
-  const [isConnected, setIsConnected] = useState(false);
-  const [searchTerm, setSearchTerm] = useState("");
+  const onDataDisposable = useRef<IDisposable | null>(null);
+  const mountedRef = useRef(true);
+  const fitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const [showSearch, setShowSearch] = useState(false);
-  
+  const [searchTerm, setSearchTerm] = useState("");
+  const isConnected = Boolean(webContainerInstance);
+
+  // Refs holding latest props so the single xterm instance never needs recreation
+  const instanceRef = useRef(webContainerInstance);
+  const playgroundIdRef = useRef(playgroundId);
+  const sessionIdRef = useRef(sessionId);
+  const connectedBannerKeyRef = useRef<string>("");
+
   // Command line state
   const currentLine = useRef<string>("");
   const cursorPosition = useRef<number>(0);
   const commandHistory = useRef<string[]>([]);
   const historyIndex = useRef<number>(-1);
-  const currentProcess = useRef<any>(null);
-  const shellProcess = useRef<any>(null);
+  const currentProcess = useRef<{ proc: TrackedProcess; sessionId: number } | null>(null);
 
-  const terminalThemes = {
-    dark: {
-      background: "#09090B",
-      foreground: "#FAFAFA",
-      cursor: "#FAFAFA",
-      cursorAccent: "#09090B",
-      selection: "#27272A",
-      black: "#18181B",
-      red: "#EF4444",
-      green: "#22C55E",
-      yellow: "#EAB308",
-      blue: "#3B82F6",
-      magenta: "#A855F7",
-      cyan: "#06B6D4",
-      white: "#F4F4F5",
-      brightBlack: "#3F3F46",
-      brightRed: "#F87171",
-      brightGreen: "#4ADE80",
-      brightYellow: "#FDE047",
-      brightBlue: "#60A5FA",
-      brightMagenta: "#C084FC",
-      brightCyan: "#22D3EE",
-      brightWhite: "#FFFFFF",
-    },
-    light: {
-      background: "#FFFFFF",
-      foreground: "#18181B",
-      cursor: "#18181B",
-      cursorAccent: "#FFFFFF",
-      selection: "#E4E4E7",
-      black: "#18181B",
-      red: "#DC2626",
-      green: "#16A34A",
-      yellow: "#CA8A04",
-      blue: "#2563EB",
-      magenta: "#9333EA",
-      cyan: "#0891B2",
-      white: "#F4F4F5",
-      brightBlack: "#71717A",
-      brightRed: "#EF4444",
-      brightGreen: "#22C55E",
-      brightYellow: "#EAB308",
-      brightBlue: "#3B82F6",
-      brightMagenta: "#A855F7",
-      brightCyan: "#06B6D4",
-      brightWhite: "#FAFAFA",
-    },
-  };
+  useEffect(() => {
+    instanceRef.current = webContainerInstance;
+  }, [webContainerInstance]);
+
+  useEffect(() => {
+    playgroundIdRef.current = playgroundId;
+  }, [playgroundId]);
+
+  useEffect(() => {
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
+
+  const scheduleFit = useCallback((delayMs = 50) => {
+    if (fitTimerRef.current) {
+      clearTimeout(fitTimerRef.current);
+    }
+    fitTimerRef.current = setTimeout(() => {
+      fitTimerRef.current = null;
+      const el = terminalRef.current;
+      if (!mountedRef.current || !fitAddon.current || !el) return;
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        try {
+          fitAddon.current.fit();
+        } catch {
+          // Ignore fit errors while container is hidden
+        }
+      }
+    }, delayMs);
+  }, []);
 
   const writePrompt = useCallback(() => {
-    if (term.current) {
+    if (term.current && mountedRef.current) {
       term.current.write("\r\n$ ");
       currentLine.current = "";
       cursorPosition.current = 0;
     }
   }, []);
 
-  // Expose methods through ref
+  const clearTerminal = useCallback(() => {
+    if (term.current && mountedRef.current) {
+      term.current.clear();
+      term.current.writeln("🚀 WebContainer Terminal");
+      writePrompt();
+    }
+  }, [writePrompt]);
+
   useImperativeHandle(ref, () => ({
-    writeToTerminal: (data: string) => {
-      if (term.current) {
-        term.current.write(data);
+    writeToTerminal: (data: string, targetSessionId?: number) => {
+      if (!mountedRef.current || !term.current) return;
+      if (typeof targetSessionId === "number" && targetSessionId !== sessionIdRef.current) {
+        return;
       }
+      term.current.write(data);
     },
-    clearTerminal: () => {
-      clearTerminal();
-    },
+    clearTerminal,
     focusTerminal: () => {
-      if (term.current) {
-        term.current.focus();
-      }
+      term.current?.focus();
     },
-  }));
+    fitTerminal: () => {
+      scheduleFit(20);
+    },
+  }), [clearTerminal, scheduleFit]);
 
   const executeCommand = useCallback(async (command: string) => {
-    if (!webContainerInstance || !term.current) return;
+    const activeTerm = term.current;
+    const activeInstance = instanceRef.current;
+    const activeSessionId = sessionIdRef.current;
 
-    // Add to history
-    if (command.trim() && commandHistory.current[commandHistory.current.length - 1] !== command) {
-      commandHistory.current.push(command);
+    if (!activeTerm) return;
+
+    const trimmed = command.trim();
+    if (trimmed && commandHistory.current[commandHistory.current.length - 1] !== trimmed) {
+      commandHistory.current.push(trimmed);
     }
     historyIndex.current = -1;
 
+    if (!trimmed) {
+      writePrompt();
+      return;
+    }
+
+    if (trimmed === "clear") {
+      activeTerm.clear();
+      writePrompt();
+      return;
+    }
+
+    if (trimmed === "history") {
+      activeTerm.writeln("");
+      commandHistory.current.forEach((cmd, index) => {
+        activeTerm.writeln(`  ${index + 1}  ${cmd}`);
+      });
+      writePrompt();
+      return;
+    }
+
+    if (trimmed === "help") {
+      activeTerm.writeln("");
+      activeTerm.writeln("Built-in commands: help, clear, history, Ctrl+C (stop process)");
+      activeTerm.writeln("Container shell commands: ls, cat, npm, node, npx");
+      writePrompt();
+      return;
+    }
+
+    if (!activeInstance) {
+      activeTerm.writeln("\r\nWebContainer is not ready yet. Please wait for boot to finish.");
+      writePrompt();
+      return;
+    }
+
+    const parts = parseCommandLine(trimmed);
+    if (parts.length === 0) {
+      writePrompt();
+      return;
+    }
+
+    const [cmd, ...args] = parts;
+
     try {
-      // Handle built-in commands
-      if (command.trim() === "clear") {
-        term.current.clear();
-        writePrompt();
-        return;
-      }
-
-      if (command.trim() === "history") {
-        commandHistory.current.forEach((cmd, index) => {
-          term.current!.writeln(`  ${index + 1}  ${cmd}`);
-        });
-        writePrompt();
-        return;
-      }
-
-      if (command.trim() === "") {
-        writePrompt();
-        return;
-      }
-
-      // Parse command
-      const parts = command.trim().split(' ');
-      const cmd = parts[0];
-      const args = parts.slice(1);
-
-      // Execute in WebContainer
-      term.current.writeln("");
-      const process = await webContainerInstance.spawn(cmd, args, {
+      activeTerm.writeln("");
+      const proc = await activeInstance.spawn(cmd, args, {
         terminal: {
-          cols: term.current.cols,
-          rows: term.current.rows,
+          cols: activeTerm.cols,
+          rows: activeTerm.rows,
         },
       });
 
-      currentProcess.current = process;
+      if (activeSessionId > 0) {
+        webContainerManager.trackProcess(activeSessionId, proc);
+      }
 
-      // Handle process output
-      process.output.pipeTo(new WritableStream({
-        write(data) {
-          if (term.current) {
-            term.current.write(data);
-          }
-        },
-      }));
+      // If project/session changed while spawn was pending, abort this stale process immediately
+      if (!mountedRef.current || (activeSessionId > 0 && sessionIdRef.current !== activeSessionId)) {
+        try {
+          proc.kill();
+        } catch {
+          // ignore
+        }
+        return;
+      }
 
-      // Wait for process to complete
-      const exitCode = await process.exit;
-      currentProcess.current = null;
+      currentProcess.current = { proc, sessionId: activeSessionId };
 
-      // Show new prompt
-      writePrompt();
+      const outputDone = proc.output
+        .pipeTo(
+          new WritableStream({
+            write(data) {
+              if (
+                mountedRef.current &&
+                term.current &&
+                (activeSessionId === 0 || sessionIdRef.current === activeSessionId)
+              ) {
+                term.current.write(data);
+              }
+            },
+          })
+        )
+        .catch(() => {});
 
-    } catch (error) {
-      if (term.current) {
-        term.current.writeln(`\r\nCommand not found: ${command}`);
+      await Promise.allSettled([proc.exit, outputDone]);
+
+      if (currentProcess.current?.proc === proc) {
+        currentProcess.current = null;
+      }
+      if (activeSessionId > 0) {
+        webContainerManager.untrackProcess(activeSessionId, proc);
+      }
+
+      if (
+        mountedRef.current &&
+        (activeSessionId === 0 || sessionIdRef.current === activeSessionId)
+      ) {
+        writePrompt();
+      }
+    } catch {
+      if (
+        mountedRef.current &&
+        term.current &&
+        (activeSessionId === 0 || sessionIdRef.current === activeSessionId)
+      ) {
+        term.current.writeln(`\r\nCommand not found: ${cmd}`);
         writePrompt();
       }
       currentProcess.current = null;
     }
-  }, [webContainerInstance, writePrompt]);
+  }, [writePrompt]);
+
+  const executeCommandRef = useRef(executeCommand);
+  useEffect(() => {
+    executeCommandRef.current = executeCommand;
+  }, [executeCommand]);
+
+  const writePromptRef = useRef(writePrompt);
+  useEffect(() => {
+    writePromptRef.current = writePrompt;
+  }, [writePrompt]);
 
   const handleTerminalInput = useCallback((data: string) => {
     if (!term.current) return;
 
-    // Handle special characters
     switch (data) {
-      case '\r': // Enter
-        executeCommand(currentLine.current);
+      case "\r":
+        void executeCommandRef.current(currentLine.current);
         break;
-        
-      case '\u007F': // Backspace
+
+      case "\u007F":
         if (cursorPosition.current > 0) {
-          currentLine.current = 
-            currentLine.current.slice(0, cursorPosition.current - 1) + 
+          currentLine.current =
+            currentLine.current.slice(0, cursorPosition.current - 1) +
             currentLine.current.slice(cursorPosition.current);
-          cursorPosition.current--;
-          
-          // Update terminal display
-          term.current.write('\b \b');
+          cursorPosition.current -= 1;
+          term.current.write("\b \b");
         }
         break;
-        
-      case '\u0003': // Ctrl+C
+
+      case "\u0003":
         if (currentProcess.current) {
-          currentProcess.current.kill();
+          try {
+            currentProcess.current.proc.kill();
+          } catch {
+            // ignore
+          }
           currentProcess.current = null;
         }
         term.current.writeln("^C");
-        writePrompt();
+        writePromptRef.current();
         break;
-        
-      case '\u001b[A': // Up arrow
+
+      case "\u001b[A":
         if (commandHistory.current.length > 0) {
           if (historyIndex.current === -1) {
             historyIndex.current = commandHistory.current.length - 1;
           } else if (historyIndex.current > 0) {
-            historyIndex.current--;
+            historyIndex.current -= 1;
           }
-          
-          // Clear current line and write history command
           const historyCommand = commandHistory.current[historyIndex.current];
-          term.current.write('\r$ ' + ' '.repeat(currentLine.current.length) + '\r$ ');
+          term.current.write("\r$ " + " ".repeat(currentLine.current.length) + "\r$ ");
           term.current.write(historyCommand);
           currentLine.current = historyCommand;
           cursorPosition.current = historyCommand.length;
         }
         break;
-        
-      case '\u001b[B': // Down arrow
+
+      case "\u001b[B":
         if (historyIndex.current !== -1) {
           if (historyIndex.current < commandHistory.current.length - 1) {
-            historyIndex.current++;
+            historyIndex.current += 1;
             const historyCommand = commandHistory.current[historyIndex.current];
-            term.current.write('\r$ ' + ' '.repeat(currentLine.current.length) + '\r$ ');
+            term.current.write("\r$ " + " ".repeat(currentLine.current.length) + "\r$ ");
             term.current.write(historyCommand);
             currentLine.current = historyCommand;
             cursorPosition.current = historyCommand.length;
           } else {
             historyIndex.current = -1;
-            term.current.write('\r$ ' + ' '.repeat(currentLine.current.length) + '\r$ ');
+            term.current.write("\r$ " + " ".repeat(currentLine.current.length) + "\r$ ");
             currentLine.current = "";
             cursorPosition.current = 0;
           }
         }
         break;
-        
+
       default:
-        // Regular character input
-        if (data >= ' ' || data === '\t') {
-          currentLine.current = 
-            currentLine.current.slice(0, cursorPosition.current) + 
-            data + 
+        if (data >= " " || data === "\t") {
+          currentLine.current =
+            currentLine.current.slice(0, cursorPosition.current) +
+            data +
             currentLine.current.slice(cursorPosition.current);
-          cursorPosition.current++;
+          cursorPosition.current += 1;
           term.current.write(data);
         }
         break;
     }
-  }, [executeCommand, writePrompt]);
+  }, []);
 
-  const initializeTerminal = useCallback(() => {
-    if (!terminalRef.current || term.current) return;
+  // Initialize xterm ONCE per component mount; never recreate when instance/theme changes
+  useEffect(() => {
+    mountedRef.current = true;
+    const container = terminalRef.current;
+    if (!container || term.current) return;
 
     const terminal = new Terminal({
       cursorBlink: true,
@@ -280,14 +417,13 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
       fontSize: 14,
       lineHeight: 1.2,
       letterSpacing: 0,
-      theme: terminalThemes[theme],
+      theme: TERMINAL_THEMES.dark,
       allowTransparency: false,
       convertEol: true,
       scrollback: 1000,
       tabStopWidth: 4,
     });
 
-    // Add addons
     const fitAddonInstance = new FitAddon();
     const webLinksAddon = new WebLinksAddon();
     const searchAddonInstance = new SearchAddon();
@@ -296,50 +432,98 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
     terminal.loadAddon(webLinksAddon);
     terminal.loadAddon(searchAddonInstance);
 
-    terminal.open(terminalRef.current);
-    
+    terminal.open(container);
+
     fitAddon.current = fitAddonInstance;
     searchAddon.current = searchAddonInstance;
     term.current = terminal;
 
-    // Handle terminal input
-    terminal.onData(handleTerminalInput);
+    onDataDisposable.current = terminal.onData(handleTerminalInput);
 
-    // Initial fit
-    setTimeout(() => {
-      fitAddonInstance.fit();
-    }, 100);
-
-    // Welcome message
     terminal.writeln("🚀 WebContainer Terminal");
     terminal.writeln("Type 'help' for available commands");
-    writePrompt();
+    writePromptRef.current();
+    scheduleFit(100);
 
-    return terminal;
-  }, [theme, handleTerminalInput, writePrompt]);
+    const resizeObserver = new ResizeObserver(() => {
+      scheduleFit(60);
+    });
+    resizeObserver.observe(container);
 
-  const connectToWebContainer = useCallback(async () => {
-    if (!webContainerInstance || !term.current) return;
+    return () => {
+      mountedRef.current = false;
+      resizeObserver.disconnect();
+      if (fitTimerRef.current) {
+        clearTimeout(fitTimerRef.current);
+        fitTimerRef.current = null;
+      }
+      onDataDisposable.current?.dispose();
+      onDataDisposable.current = null;
 
-    try {
-      setIsConnected(true);
-      term.current.writeln("✅ Connected to WebContainer");
-      term.current.writeln("Ready to execute commands");
-      writePrompt();
-    } catch (error) {
-      setIsConnected(false);
-      term.current.writeln("❌ Failed to connect to WebContainer");
-      console.error("WebContainer connection error:", error);
-    }
-  }, [webContainerInstance, writePrompt]);
+      if (currentProcess.current) {
+        try {
+          currentProcess.current.proc.kill();
+        } catch {
+          // ignore
+        }
+        currentProcess.current = null;
+      }
 
-  const clearTerminal = useCallback(() => {
+      if (term.current) {
+        term.current.dispose();
+        term.current = null;
+      }
+      fitAddon.current = null;
+      searchAddon.current = null;
+    };
+  }, [handleTerminalInput, scheduleFit]);
+
+  // Update terminal colors without recreating xterm when theme changes
+  useEffect(() => {
     if (term.current) {
-      term.current.clear();
-      term.current.writeln("🚀 WebContainer Terminal");
-      writePrompt();
+      term.current.options.theme = TERMINAL_THEMES[theme];
     }
-  }, [writePrompt]);
+  }, [theme]);
+
+  // Refit terminal cleanly when preview becomes visible again
+  useEffect(() => {
+    if (isVisible) {
+      scheduleFit(40);
+    }
+  }, [isVisible, scheduleFit]);
+
+  // Reset terminal session output & kill stale process when switching to a different project
+  const lastPlaygroundRef = useRef<string>(playgroundId);
+  useEffect(() => {
+    if (lastPlaygroundRef.current && playgroundId && lastPlaygroundRef.current !== playgroundId) {
+      if (currentProcess.current) {
+        try {
+          currentProcess.current.proc.kill();
+        } catch {
+          // ignore
+        }
+        currentProcess.current = null;
+      }
+      connectedBannerKeyRef.current = "";
+      if (term.current) {
+        term.current.clear();
+        term.current.writeln("🚀 WebContainer Terminal");
+        term.current.writeln("Type 'help' for available commands");
+        writePromptRef.current();
+      }
+    }
+    lastPlaygroundRef.current = playgroundId;
+  }, [playgroundId]);
+
+  // Log readiness once per project session when WebContainer becomes available
+  useEffect(() => {
+    if (!webContainerInstance || !term.current) return;
+    const key = `${playgroundId}:${sessionId}`;
+    if (connectedBannerKeyRef.current === key) return;
+    connectedBannerKeyRef.current = key;
+    term.current.writeln("✅ Connected to WebContainer");
+    writePromptRef.current();
+  }, [webContainerInstance, playgroundId, sessionId]);
 
   const copyTerminalContent = useCallback(async () => {
     if (term.current) {
@@ -358,7 +542,7 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
     if (term.current) {
       const buffer = term.current.buffer.active;
       let content = "";
-      
+
       for (let i = 0; i < buffer.length; i++) {
         const line = buffer.getLine(i);
         if (line) {
@@ -376,48 +560,11 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
     }
   }, []);
 
-  const searchInTerminal = useCallback((term: string) => {
-    if (searchAddon.current && term) {
-      searchAddon.current.findNext(term);
+  const searchInTerminal = useCallback((query: string) => {
+    if (searchAddon.current && query) {
+      searchAddon.current.findNext(query);
     }
   }, []);
-
-  useEffect(() => {
-    initializeTerminal();
-
-    // Handle resize
-    const resizeObserver = new ResizeObserver(() => {
-      if (fitAddon.current) {
-        setTimeout(() => {
-          fitAddon.current?.fit();
-        }, 100);
-      }
-    });
-
-    if (terminalRef.current) {
-      resizeObserver.observe(terminalRef.current);
-    }
-
-    return () => {
-      resizeObserver.disconnect();
-      if (currentProcess.current) {
-        currentProcess.current.kill();
-      }
-      if (shellProcess.current) {
-        shellProcess.current.kill();
-      }
-      if (term.current) {
-        term.current.dispose();
-        term.current = null;
-      }
-    };
-  }, [initializeTerminal]);
-
-  useEffect(() => {
-    if (webContainerInstance && term.current && !isConnected) {
-      connectToWebContainer();
-    }
-  }, [webContainerInstance, connectToWebContainer, isConnected]);
 
   return (
     <div className={cn("flex flex-col h-full bg-background border rounded-lg overflow-hidden", className)}>
@@ -452,7 +599,7 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
               />
             </div>
           )}
-          
+
           <Button
             variant="ghost"
             size="sm"
@@ -461,7 +608,7 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
           >
             <Search className="h-3 w-3" />
           </Button>
-          
+
           <Button
             variant="ghost"
             size="sm"
@@ -470,7 +617,7 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
           >
             <Copy className="h-3 w-3" />
           </Button>
-          
+
           <Button
             variant="ghost"
             size="sm"
@@ -479,7 +626,7 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
           >
             <Download className="h-3 w-3" />
           </Button>
-          
+
           <Button
             variant="ghost"
             size="sm"
@@ -493,11 +640,11 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
 
       {/* Terminal Content */}
       <div className="flex-1 relative">
-        <div 
-          ref={terminalRef} 
+        <div
+          ref={terminalRef}
           className="absolute inset-0 p-2"
-          style={{ 
-            background: terminalThemes[theme].background,
+          style={{
+            background: TERMINAL_THEMES[theme].background,
           }}
         />
       </div>

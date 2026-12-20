@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { validateFileNameParts } from "@/modules/playground/lib/path-utils";
 import React from "react";
 
 interface NewFileDialogProps {
@@ -22,23 +23,37 @@ interface NewFileDialogProps {
 function NewFileDialog({ isOpen, onClose, onCreateFile }: NewFileDialogProps) {
   const [filename, setFilename] = React.useState("");
   const [extension, setExtension] = React.useState("js");
+  const [error, setError] = React.useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (filename.trim()) {
-      onCreateFile(filename.trim(), extension.trim() || "js");
-      setFilename("");
-      setExtension("js");
+  const handleOpenChange = (open: boolean) => {
+    if (!open) {
+      setError(null);
+      onClose();
     }
   };
 
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const normalized = validateFileNameParts(filename, extension);
+      setError(null);
+      onCreateFile(normalized.filename, normalized.fileExtension);
+      setFilename("");
+      setExtension("js");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Invalid file name");
+    }
+  };
+
+  const canSubmit = Boolean(filename.trim() || extension.trim().replace(/^\.+/, ""));
+
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
+    <Dialog open={isOpen} onOpenChange={handleOpenChange}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Create New File</DialogTitle>
           <DialogDescription>
-            Enter a name for the new file and select its extension.
+            Enter a filename and optional extension (leave extension blank for Dockerfile, Makefile, or .env).
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit}>
@@ -50,10 +65,13 @@ function NewFileDialog({ isOpen, onClose, onCreateFile }: NewFileDialogProps) {
               <Input
                 id="filename"
                 value={filename}
-                onChange={(e) => setFilename(e.target.value)}
+                onChange={(e) => {
+                  setFilename(e.target.value);
+                  setError(null);
+                }}
                 className="col-span-2"
                 autoFocus
-                placeholder="main"
+                placeholder="main, Dockerfile, or .env"
               />
             </div>
             <div className="grid grid-cols-3 items-center gap-4">
@@ -63,17 +81,23 @@ function NewFileDialog({ isOpen, onClose, onCreateFile }: NewFileDialogProps) {
               <Input
                 id="extension"
                 value={extension}
-                onChange={(e) => setExtension(e.target.value)}
+                onChange={(e) => {
+                  setExtension(e.target.value);
+                  setError(null);
+                }}
                 className="col-span-2"
-                placeholder="js"
+                placeholder="js (optional)"
               />
             </div>
+            {error && (
+              <p className="text-xs text-destructive text-right">{error}</p>
+            )}
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={!filename.trim()}>
+            <Button type="submit" disabled={!canSubmit}>
               Create
             </Button>
           </DialogFooter>
@@ -83,4 +107,4 @@ function NewFileDialog({ isOpen, onClose, onCreateFile }: NewFileDialogProps) {
   );
 }
 
-export default NewFileDialog;   
+export default NewFileDialog;
