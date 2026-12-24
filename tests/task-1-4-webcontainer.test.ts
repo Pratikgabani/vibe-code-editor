@@ -658,8 +658,9 @@ export async function runTask14WebContainerTests(compiledRoot: string) {
       // Theme effect updates options.theme without creating `new Terminal`
       assert.match(terminalSrc, /term\.current\.options\.theme\s*=\s*TERMINAL_THEMES\[theme\]/);
       assert.match(terminalSrc, /fitTerminal:\s*\(\)\s*=>/);
-      // Preview renders one TerminalComponent outside !serverUrl / serverUrl ternary
-      assert.equal(previewSrc.match(/<TerminalComponent/g)?.length, 1);
+      // Single persistent TerminalComponent lives in MainPlaygroundPage bottom panel (0 in WebContainerPreview)
+      assert.equal(previewSrc.match(/<TerminalComponent/g)?.length ?? 0, 0);
+      assert.equal(pageSrc.match(/<TerminalComponent/g)?.length, 1);
       // MainPlaygroundPage uses collapsible ResizablePanel instead of `{isPreviewVisible && ...}` unmount
       assert.match(pageSrc, /usePanelRef/);
       assert.equal(/\{isPreviewVisible\s*&&\s*\(/.test(pageSrc), false);

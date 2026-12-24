@@ -312,14 +312,14 @@ function TemplateNode({
 
     return (
       <SidebarMenuItem>
-        <div className="flex items-center group">
+        <div className="flex min-w-0 items-center group">
           <SidebarMenuButton
             isActive={isSelected}
             onClick={() => onFileSelect?.(file, filePath)}
-            className="flex-1"
+            className="min-w-0 flex-1 data-[active=true]:bg-primary/10 data-[active=true]:text-primary"
           >
-            <File className="h-4 w-4 mr-2 shrink-0" />
-            <span>{fileName}</span>
+            <File className="mr-2 h-4 w-4 shrink-0" />
+            <span className="truncate">{fileName}</span>
           </SidebarMenuButton>
 
           <DropdownMenu>
@@ -432,13 +432,13 @@ function TemplateNode({
           onOpenChange={setIsOpen}
           className="group/collapsible [&[data-state=open]>div>button>svg:first-child]:rotate-90"
         >
-          <div className="flex items-center group">
+          <div className="flex min-w-0 items-center group">
             <CollapsibleTrigger
               render={
-                <SidebarMenuButton className="flex-1">
-                  <ChevronRight className="transition-transform" />
-                  <Folder className="h-4 w-4 mr-2 shrink-0" />
-                  <span>{folderName}</span>
+                <SidebarMenuButton className="min-w-0 flex-1">
+                  <ChevronRight className="shrink-0 transition-transform" />
+                  <Folder className="mr-2 h-4 w-4 shrink-0" />
+                  <span className="truncate">{folderName}</span>
                 </SidebarMenuButton>
               }
             />

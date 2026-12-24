@@ -196,7 +196,7 @@ function DashboardSidebarInner({
                 {starredPlaygrounds.slice(0, MAX_RECENT_SIDEBAR_ITEMS).map((playground) => (
                   <SidebarMenuItem key={`starred-${playground.id}`}>
                     <SidebarMenuButton
-                      render={<Link href={`/playground/${playground.id}`} />}
+                      render={<a href={`/playground/${playground.id}`} />}
                       isActive={pathname === `/playground/${playground.id}`}
                       tooltip={playground.name}
                     >
@@ -236,7 +236,7 @@ function DashboardSidebarInner({
                 recentPlaygrounds.map((playground) => (
                   <SidebarMenuItem key={`recent-${playground.id}`}>
                     <SidebarMenuButton
-                      render={<Link href={`/playground/${playground.id}`} />}
+                      render={<a href={`/playground/${playground.id}`} />}
                       isActive={pathname === `/playground/${playground.id}`}
                       tooltip={playground.name}
                     >

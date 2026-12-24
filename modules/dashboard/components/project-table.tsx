@@ -2,7 +2,6 @@
 
 import { Suspense, useMemo, useState } from "react";
 import Image from "next/image";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { format, formatDistanceToNow } from "date-fns";
 import {
@@ -730,12 +729,12 @@ function DashboardWorkspaceInner({
                               />
                             </div>
                             <div className="flex min-w-0 flex-col">
-                              <Link
+                              <a
                                 href={`/playground/${project.id}`}
                                 className="truncate text-sm font-medium text-foreground hover:text-primary hover:underline"
                               >
                                 {project.title}
-                              </Link>
+                              </a>
                               <span className="line-clamp-1 text-xs text-muted-foreground">
                                 {project.description?.trim() || "No description"}
                               </span>

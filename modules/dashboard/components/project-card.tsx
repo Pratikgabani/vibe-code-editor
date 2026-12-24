@@ -1,7 +1,6 @@
 "use client";
 
 import Image from "next/image";
-import Link from "next/link";
 import { format, formatDistanceToNow } from "date-fns";
 import {
   Copy,
@@ -87,7 +86,7 @@ export function ProjectActionsMenu({
         </DropdownMenuItem>
         <DropdownMenuItem
           render={
-            <Link
+            <a
               href={`/playground/${project.id}`}
               className="flex items-center"
             />
@@ -100,9 +99,10 @@ export function ProjectActionsMenu({
         </DropdownMenuItem>
         <DropdownMenuItem
           render={
-            <Link
+            <a
               href={`/playground/${project.id}`}
               target="_blank"
+              rel="noopener noreferrer"
               className="flex items-center"
             />
           }
@@ -152,8 +152,8 @@ export function ProjectCard(props: ProjectItemActionsProps) {
 
   return (
     <article className="group relative flex min-h-[164px] flex-col rounded-lg border border-border bg-card p-4 transition-colors duration-150 hover:border-primary/45 hover:bg-elevated motion-reduce:transition-none">
-      {/* Stretched link so clicking the card surface navigates without nesting buttons inside <a> */}
-      <Link
+      {/* Full-document navigation ensures /playground/[id] receives COOP/COEP headers for WebContainer boot */}
+      <a
         href={`/playground/${project.id}`}
         className="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label={`Open ${project.title}`}

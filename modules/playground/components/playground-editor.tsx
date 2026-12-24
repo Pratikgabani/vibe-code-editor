@@ -796,7 +796,7 @@ export const PlaygroundEditor = forwardRef<PlaygroundEditorHandle, PlaygroundEdi
     : undefined
 
   return (
-    <div className="h-full relative">
+    <div className="h-full w-full min-w-0 min-h-0 overflow-hidden relative">
       {/* Loading indicator */}
       {suggestionLoading && (
         <div className="absolute top-2 right-2 z-10 bg-red-100 dark:bg-red-900 px-2 py-1 rounded text-xs text-red-700 dark:text-red-300 flex items-center gap-1">

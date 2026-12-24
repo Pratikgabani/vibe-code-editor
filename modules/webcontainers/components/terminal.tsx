@@ -1,14 +1,13 @@
 "use client";
 
 import React, { useEffect, useRef, useState, useCallback, forwardRef, useImperativeHandle } from "react";
-import { Terminal, type IDisposable } from "xterm";
-import { FitAddon } from "xterm-addon-fit";
-import { WebLinksAddon } from "xterm-addon-web-links";
-import { SearchAddon } from "xterm-addon-search";
+import type { Terminal as XTermInstance, IDisposable } from "xterm";
+import type { FitAddon as FitAddonInstance } from "xterm-addon-fit";
+import type { SearchAddon as SearchAddonInstance } from "xterm-addon-search";
 import "xterm/css/xterm.css";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Search, Copy, Trash2, Download } from "lucide-react";
+import { Search, Copy, Trash2, Download, PanelBottomClose } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { sanitizeTerminalCommand } from "@/modules/playground/lib/ai-chat-utils";
 import {
@@ -28,6 +27,7 @@ interface TerminalProps {
   isVisible?: boolean;
   className?: string;
   theme?: "dark" | "light";
+  onHideTerminal?: () => void;
   webContainerInstance?: {
     fs?: {
       readdir?: (path: string) => Promise<unknown[]>;
@@ -103,13 +103,15 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
   isVisible = true,
   className,
   theme = "dark",
+  onHideTerminal,
   webContainerInstance,
 }, ref) => {
   const terminalRef = useRef<HTMLDivElement>(null);
-  const term = useRef<Terminal | null>(null);
-  const fitAddon = useRef<FitAddon | null>(null);
-  const searchAddon = useRef<SearchAddon | null>(null);
+  const term = useRef<XTermInstance | null>(null);
+  const fitAddon = useRef<FitAddonInstance | null>(null);
+  const searchAddon = useRef<SearchAddonInstance | null>(null);
   const onDataDisposable = useRef<IDisposable | null>(null);
+  const pendingWritesRef = useRef<string[]>([]);
   const mountedRef = useRef(true);
   const fitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -195,8 +197,14 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
 
   useImperativeHandle(ref, () => ({
     writeToTerminal: (data: string, targetSessionId?: number) => {
-      if (!mountedRef.current || !term.current) return;
+      if (!mountedRef.current) return;
       if (typeof targetSessionId === "number" && targetSessionId !== sessionIdRef.current) {
+        return;
+      }
+      if (!term.current) {
+        if (pendingWritesRef.current.length < 200) {
+          pendingWritesRef.current.push(data);
+        }
         return;
       }
       term.current.write(data);
@@ -481,60 +489,88 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
     }
   }, [redrawPromptLine]);
 
-  // Initialize xterm ONCE per component mount; never recreate when instance/theme changes
+  // Initialize xterm ONCE per component mount via dynamic browser-only imports
+  // so SSR never evaluates xterm's UMD `self` global; never recreate when instance/theme changes.
   useEffect(() => {
     mountedRef.current = true;
     const container = terminalRef.current;
     if (!container || term.current) return;
 
-    const terminal = new Terminal({
-      cursorBlink: true,
-      fontFamily: '"Fira Code", "JetBrains Mono", "Consolas", monospace',
-      fontSize: 14,
-      lineHeight: 1.2,
-      letterSpacing: 0,
-      theme: TERMINAL_THEMES.dark,
-      allowTransparency: false,
-      convertEol: true,
-      scrollback: 1000,
-      tabStopWidth: 4,
-    });
+    let cancelled = false;
+    let resizeObserver: ResizeObserver | null = null;
+    const themeRef = { current: theme };
 
-    const fitAddonInstance = new FitAddon();
-    const webLinksAddon = new WebLinksAddon();
-    const searchAddonInstance = new SearchAddon();
+    void Promise.all([
+      import("xterm"),
+      import("xterm-addon-fit"),
+      import("xterm-addon-web-links"),
+      import("xterm-addon-search"),
+    ])
+      .then(([{ Terminal }, { FitAddon }, { WebLinksAddon }, { SearchAddon }]) => {
+        if (cancelled || !mountedRef.current || !terminalRef.current || term.current) {
+          return;
+        }
 
-    terminal.loadAddon(fitAddonInstance);
-    terminal.loadAddon(webLinksAddon);
-    terminal.loadAddon(searchAddonInstance);
+        const terminal = new Terminal({
+          cursorBlink: true,
+          fontFamily: '"Fira Code", "JetBrains Mono", "Consolas", monospace',
+          fontSize: 14,
+          lineHeight: 1.2,
+          letterSpacing: 0,
+          theme: TERMINAL_THEMES[themeRef.current],
+          allowTransparency: false,
+          convertEol: true,
+          scrollback: 1000,
+          tabStopWidth: 4,
+        });
 
-    terminal.open(container);
+        const fitAddonInstance = new FitAddon();
+        const webLinksAddon = new WebLinksAddon();
+        const searchAddonInstance = new SearchAddon();
 
-    fitAddon.current = fitAddonInstance;
-    searchAddon.current = searchAddonInstance;
-    term.current = terminal;
+        terminal.loadAddon(fitAddonInstance);
+        terminal.loadAddon(webLinksAddon);
+        terminal.loadAddon(searchAddonInstance);
 
-    onDataDisposable.current = terminal.onData(handleTerminalInput);
+        terminal.open(terminalRef.current);
 
-    terminal.writeln("🚀 WebContainer Terminal");
-    terminal.writeln("Type 'help' for available commands");
-    writePromptRef.current();
-    scheduleFit(100);
+        fitAddon.current = fitAddonInstance;
+        searchAddon.current = searchAddonInstance;
+        term.current = terminal;
 
-    const resizeObserver = new ResizeObserver(() => {
-      scheduleFit(60);
-    });
-    resizeObserver.observe(container);
+        onDataDisposable.current = terminal.onData(handleTerminalInput);
+
+        terminal.writeln("🚀 WebContainer Terminal");
+        terminal.writeln("Type 'help' for available commands");
+        if (pendingWritesRef.current.length > 0) {
+          const queued = pendingWritesRef.current.splice(0, pendingWritesRef.current.length);
+          for (const chunk of queued) {
+            terminal.write(chunk);
+          }
+        }
+        writePromptRef.current();
+        scheduleFit(100);
+
+        resizeObserver = new ResizeObserver(() => {
+          scheduleFit(60);
+        });
+        resizeObserver.observe(terminalRef.current);
+      })
+      .catch((error) => {
+        console.error("Failed to load xterm terminal modules:", error);
+      });
 
     return () => {
+      cancelled = true;
       mountedRef.current = false;
-      resizeObserver.disconnect();
+      resizeObserver?.disconnect();
       if (fitTimerRef.current) {
         clearTimeout(fitTimerRef.current);
         fitTimerRef.current = null;
       }
       onDataDisposable.current?.dispose();
       onDataDisposable.current = null;
+      pendingWritesRef.current = [];
 
       if (currentProcess.current) {
         try {
@@ -552,6 +588,8 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
       fitAddon.current = null;
       searchAddon.current = null;
     };
+    // theme updates are applied in the dedicated effect below without recreating xterm
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handleTerminalInput, scheduleFit]);
 
   // Update terminal colors without recreating xterm when theme changes
@@ -648,23 +686,23 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
   return (
     <div className={cn("flex flex-col h-full bg-background border rounded-lg overflow-hidden", className)}>
       {/* Terminal Header */}
-      <div className="flex items-center justify-between px-3 py-2 border-b bg-muted/50">
-        <div className="flex items-center gap-2">
-          <div className="flex gap-1">
+      <div className="flex min-w-0 items-center justify-between gap-2 border-b bg-muted/50 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex shrink-0 gap-1">
             <div className="w-3 h-3 rounded-full bg-red-500"></div>
             <div className="w-3 h-3 rounded-full bg-yellow-500"></div>
             <div className="w-3 h-3 rounded-full bg-green-500"></div>
           </div>
-          <span className="text-sm font-medium">WebContainer Terminal</span>
+          <span className="truncate whitespace-nowrap text-sm font-medium">WebContainer Terminal</span>
           {isConnected && (
-            <div className="flex items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1">
               <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></div>
-              <span className="text-xs text-muted-foreground">Connected</span>
+              <span className="hidden text-xs text-muted-foreground sm:inline">Connected</span>
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {showSearch && (
             <div className="flex items-center gap-2">
               <Input
@@ -711,14 +749,29 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
             size="sm"
             onClick={clearTerminal}
             className="h-6 w-6 p-0"
+            title="Clear terminal"
+            aria-label="Clear terminal"
           >
             <Trash2 className="h-3 w-3" />
           </Button>
+
+          {onHideTerminal && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onHideTerminal}
+              className="h-6 w-6 p-0"
+              title="Hide terminal"
+              aria-label="Hide terminal"
+            >
+              <PanelBottomClose className="h-3 w-3" />
+            </Button>
+          )}
         </div>
       </div>
 
       {/* Terminal Content */}
-      <div className="flex-1 relative">
+      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
         <div
           ref={terminalRef}
           className="absolute inset-0 p-2"

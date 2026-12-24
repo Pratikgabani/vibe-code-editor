@@ -3,7 +3,7 @@
 import React, { useRef } from "react";
 import { useState, useCallback } from "react";
 import { Separator } from "@/components/ui/separator";
-import { SidebarInset, SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarInset, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { TemplateFileTree } from "@/modules/playground/components/playground-explorer";
 import type { TemplateFile } from "@/modules/playground/lib/path-to-json";
 import { useParams } from "next/navigation";
@@ -17,6 +17,8 @@ import {
   Save,
   X,
   Settings,
+  PanelRight,
+  TerminalSquare,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -41,7 +43,7 @@ import {
 } from "@/components/ui/resizable";
 import { usePanelRef } from "react-resizable-panels";
 import WebContainerPreview from "@/modules/webcontainers/components/webcontainer-preview";
-import type { TerminalRef } from "@/modules/webcontainers/components/terminal";
+import TerminalComponent, { type TerminalRef } from "@/modules/webcontainers/components/terminal";
 import {LoadingStep} from "@/modules/playground/components/loadingStep";
 import {
   PlaygroundEditor,
@@ -80,6 +82,8 @@ const MainPlaygroundPage: React.FC = () => {
   });
 
   const [isPreviewVisible, setIsPreviewVisible] = useState(true);
+  const [isTerminalVisible, setIsTerminalVisible] = useState(true);
+  const { setOpenMobile } = useSidebar();
 
   // Custom hooks
   const {
@@ -135,18 +139,73 @@ const MainPlaygroundPage: React.FC = () => {
     templateData: templateData ?? { folderName: "Root", items: [] },
   });
 
+  const topPanelRef = usePanelRef();
+  const editorPanelRef = usePanelRef();
   const previewPanelRef = usePanelRef();
+  const terminalPanelRef = usePanelRef();
+
   const handleTogglePreviewVisibility = useCallback(() => {
-    setIsPreviewVisible((prev) => {
-      const next = !prev;
-      if (next) {
-        previewPanelRef.current?.expand();
+    const panel = previewPanelRef.current;
+    if (panel) {
+      if (panel.isCollapsed()) {
+        panel.expand();
+        setIsPreviewVisible(true);
       } else {
-        previewPanelRef.current?.collapse();
+        panel.collapse();
+        setIsPreviewVisible(false);
       }
-      return next;
-    });
+      return;
+    }
+    setIsPreviewVisible((prev) => !prev);
   }, [previewPanelRef]);
+
+  const handleToggleTerminalVisibility = useCallback(() => {
+    const panel = terminalPanelRef.current;
+    if (panel) {
+      if (panel.isCollapsed()) {
+        panel.expand();
+        setIsTerminalVisible(true);
+        terminalHandleRef.current?.fitTerminal();
+      } else {
+        panel.collapse();
+        setIsTerminalVisible(false);
+      }
+      return;
+    }
+    setIsTerminalVisible((prev) => !prev);
+  }, [terminalPanelRef]);
+
+  const handleFocusMobilePane = useCallback(
+    (pane: "explorer" | "editor" | "preview" | "terminal") => {
+      if (pane === "explorer") {
+        setOpenMobile(true);
+        return;
+      }
+      if (pane === "editor") {
+        topPanelRef.current?.expand();
+        editorPanelRef.current?.expand();
+        previewPanelRef.current?.collapse();
+        terminalPanelRef.current?.collapse();
+        setIsPreviewVisible(false);
+        setIsTerminalVisible(false);
+        return;
+      }
+      if (pane === "preview") {
+        topPanelRef.current?.expand();
+        previewPanelRef.current?.expand();
+        editorPanelRef.current?.collapse();
+        terminalPanelRef.current?.collapse();
+        setIsPreviewVisible(true);
+        setIsTerminalVisible(false);
+        return;
+      }
+      topPanelRef.current?.collapse();
+      terminalPanelRef.current?.expand();
+      setIsTerminalVisible(true);
+      terminalHandleRef.current?.fitTerminal();
+    },
+    [topPanelRef, editorPanelRef, previewPanelRef, terminalPanelRef, setOpenMobile]
+  );
 
   const workspaceQueueRef = useRef(createAsyncOperationQueue());
   const resetAIForProject = aiSuggestions.resetForProject;
@@ -449,8 +508,8 @@ const MainPlaygroundPage: React.FC = () => {
     []
   );
 
-  const handleTerminalReady = useCallback((handle: TerminalRef | null) => {
-    terminalHandleRef.current = handle;
+  const handleTerminalOutput = useCallback((data: string, targetSessionId: number) => {
+    terminalHandleRef.current?.writeToTerminal(data, targetSessionId);
   }, []);
 
   const handleInsertTerminalCommand = useCallback(
@@ -461,9 +520,9 @@ const MainPlaygroundPage: React.FC = () => {
         return;
       }
 
-      if (!isPreviewVisible) {
-        previewPanelRef.current?.expand();
-        setIsPreviewVisible(true);
+      if (!isTerminalVisible) {
+        terminalPanelRef.current?.expand();
+        setIsTerminalVisible(true);
       }
 
       const terminal = terminalHandleRef.current;
@@ -489,7 +548,7 @@ const MainPlaygroundPage: React.FC = () => {
         title: "Command inserted in terminal — press Enter to run.",
       });
     },
-    [isPreviewVisible, previewPanelRef]
+    [isTerminalVisible, terminalPanelRef]
   );
 
   const activeFileFallback = React.useMemo(() => {
@@ -592,17 +651,17 @@ const MainPlaygroundPage: React.FC = () => {
           onRenameFolder={wrappedHandleRenameFolder}
         />
 
-        <SidebarInset>
-          <header className="flex h-16 shrink-0 items-center gap-2 border-b px-4">
-            <SidebarTrigger className="-ml-1" />
-            <Separator orientation="vertical" className="mr-2 h-4" />
+        <SidebarInset className="h-svh min-w-0 overflow-hidden">
+          <header className="flex h-14 shrink-0 min-w-0 items-center gap-2 border-b px-3 sm:px-4">
+            <SidebarTrigger className="-ml-1 shrink-0" />
+            <Separator orientation="vertical" className="mr-1 h-4 shrink-0" />
 
-            <div className="flex flex-1 items-center gap-2">
-              <div className="flex flex-col flex-1">
-                <h1 className="text-sm font-medium">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <div className="flex min-w-0 flex-1 flex-col">
+                <h1 className="truncate text-sm font-medium leading-tight">
                   {playgroundData?.title || "Code Playground"}
                 </h1>
-                <p className="text-xs text-muted-foreground">
+                <p className="truncate text-[11px] text-muted-foreground leading-tight">
                   {openFiles.length} file(s) open
                   {isSaving && " • Saving..."}
                   {!isSaving && saveStatus === "error" && (
@@ -685,15 +744,58 @@ const MainPlaygroundPage: React.FC = () => {
                   activeFileFallback={activeFileFallback}
                 />
 
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="sm"
+                        variant={isPreviewVisible ? "secondary" : "outline"}
+                        onClick={handleTogglePreviewVisibility}
+                        aria-pressed={isPreviewVisible}
+                        aria-label={isPreviewVisible ? "Hide preview" : "Show preview"}
+                        className="hidden h-8 w-8 p-0 sm:inline-flex"
+                      />
+                    }
+                  >
+                    <PanelRight className="h-4 w-4" />
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {isPreviewVisible ? "Hide Preview" : "Show Preview"}
+                  </TooltipContent>
+                </Tooltip>
+
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="sm"
+                        variant={isTerminalVisible ? "secondary" : "outline"}
+                        onClick={handleToggleTerminalVisibility}
+                        aria-pressed={isTerminalVisible}
+                        aria-label={isTerminalVisible ? "Hide terminal" : "Show terminal"}
+                        className="hidden h-8 w-8 p-0 sm:inline-flex"
+                      />
+                    }
+                  >
+                    <TerminalSquare className="h-4 w-4" />
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {isTerminalVisible ? "Hide Terminal" : "Show Terminal"}
+                  </TooltipContent>
+                </Tooltip>
+
                 <DropdownMenu>
                   <DropdownMenuTrigger
-                    render={<Button size="sm" variant="outline" />}
+                    render={<Button size="sm" variant="outline" className="h-8 w-8 p-0" />}
                   >
                     <Settings className="h-4 w-4" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem onClick={handleTogglePreviewVisibility}>
                       {isPreviewVisible ? "Hide" : "Show"} Preview
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={handleToggleTerminalVisibility}>
+                      {isTerminalVisible ? "Hide" : "Show"} Terminal
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem onClick={closeAllFiles}>
@@ -705,127 +807,239 @@ const MainPlaygroundPage: React.FC = () => {
             </div>
           </header>
 
-          <div className="h-[calc(100vh-4rem)]">
-            <ResizablePanelGroup orientation="horizontal" className="h-full">
-              <ResizablePanel defaultSize={50} minSize={20}>
-                {openFiles.length > 0 ? (
-                  <div className="h-full flex flex-col">
-                    {/* File Tabs */}
-                    <div className="border-b bg-muted/30">
-                      <Tabs
-                        value={activeFileId || ""}
-                        onValueChange={setActiveFileId}
-                      >
-                        <div className="flex items-center justify-between px-4 py-2">
-                          <TabsList className="h-8 bg-transparent p-0">
-                            {openFiles.map((file) => (
-                              <TabsTrigger
-                                key={file.id}
-                                value={file.id}
-                                className="relative h-8 px-3 data-[state=active]:bg-background data-[state=active]:shadow-sm group"
-                              >
-                                <div className="flex items-center gap-2">
-                                  <FileText className="h-3 w-3" />
-                                  <span>
-                                    {formatFileName(file.filename, file.fileExtension)}
-                                  </span>
-                                  {file.hasUnsavedChanges && (
-                                    <span className="h-2 w-2 rounded-full bg-orange-500" />
-                                  )}
-                                  <span
-                                    className="ml-2 h-4 w-4 hover:bg-destructive hover:text-destructive-foreground rounded-sm flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      closeFile(file.id);
-                                    }}
-                                  >
-                                    <X className="h-3 w-3" />
-                                  </span>
-                                </div>
-                              </TabsTrigger>
-                            ))}
-                          </TabsList>
+          {/* Compact mobile/tablet pane switcher (never unmounts editor, preview, or terminal) */}
+          <div className="flex shrink-0 items-center gap-1 border-b bg-muted/30 px-2 py-1 lg:hidden">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 flex-1 text-xs"
+              onClick={() => handleFocusMobilePane("explorer")}
+            >
+              Files
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={!isPreviewVisible && !isTerminalVisible ? "secondary" : "ghost"}
+              className="h-7 flex-1 text-xs"
+              onClick={() => handleFocusMobilePane("editor")}
+            >
+              Editor
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={isPreviewVisible ? "secondary" : "ghost"}
+              className="h-7 flex-1 text-xs"
+              onClick={() => handleFocusMobilePane("preview")}
+            >
+              Preview
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={isTerminalVisible ? "secondary" : "ghost"}
+              className="h-7 flex-1 text-xs"
+              onClick={() => handleFocusMobilePane("terminal")}
+            >
+              Terminal
+            </Button>
+          </div>
 
-                          {openFiles.length > 1 && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={closeAllFiles}
-                              className="h-6 px-2 text-xs"
-                            >
-                              Close All
-                            </Button>
-                          )}
+          <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
+            <ResizablePanelGroup
+              orientation="vertical"
+              className="h-full w-full min-w-0 min-h-0 overflow-hidden"
+            >
+              <ResizablePanel
+                id="workspace-top-panel"
+                panelRef={topPanelRef}
+                defaultSize="72%"
+                minSize="35%"
+                collapsible
+                collapsedSize="0%"
+                className="min-w-0 min-h-0 overflow-hidden"
+              >
+                <ResizablePanelGroup
+                  orientation="horizontal"
+                  className="h-full w-full min-w-0 min-h-0 overflow-hidden"
+                >
+                  <ResizablePanel
+                    id="editor-panel"
+                    panelRef={editorPanelRef}
+                    defaultSize="55%"
+                    collapsible
+                    collapsedSize="0%"
+                    minSize="25%"
+                    className="min-w-0 min-h-0 overflow-hidden"
+                  >
+                    {openFiles.length > 0 ? (
+                      <div className="h-full w-full min-w-0 min-h-0 flex flex-col overflow-hidden">
+                        {/* File Tabs */}
+                        <div className="border-b bg-muted/30 min-w-0 overflow-hidden">
+                          <Tabs
+                            value={activeFileId || ""}
+                            onValueChange={setActiveFileId}
+                          >
+                            <div className="flex min-w-0 items-center justify-between gap-2 px-2 py-1.5">
+                              <TabsList className="h-8 min-w-0 flex-1 justify-start overflow-x-auto overflow-y-hidden bg-transparent p-0">
+                                {openFiles.map((file) => {
+                                  const isTabActive = file.id === activeFileId;
+                                  return (
+                                    <TabsTrigger
+                                      key={file.id}
+                                      value={file.id}
+                                      className="relative h-8 shrink-0 rounded-md px-3 text-xs data-[state=active]:bg-background data-[state=active]:shadow-sm group"
+                                    >
+                                      <div className="flex items-center gap-1.5">
+                                        <FileText className="h-3 w-3 shrink-0" />
+                                        <span className="max-w-[140px] truncate">
+                                          {formatFileName(file.filename, file.fileExtension)}
+                                        </span>
+                                        {file.hasUnsavedChanges && (
+                                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-orange-500" />
+                                        )}
+                                        <span
+                                          className={`ml-1 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm transition-opacity cursor-pointer hover:bg-destructive hover:text-destructive-foreground ${
+                                            isTabActive
+                                              ? "opacity-75 hover:opacity-100"
+                                              : "opacity-0 group-hover:opacity-100"
+                                          }`}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            closeFile(file.id);
+                                          }}
+                                        >
+                                          <X className="h-3 w-3" />
+                                        </span>
+                                      </div>
+                                    </TabsTrigger>
+                                  );
+                                })}
+                              </TabsList>
+
+                              {openFiles.length > 1 && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={closeAllFiles}
+                                  className="h-6 shrink-0 px-2 text-xs"
+                                >
+                                  Close All
+                                </Button>
+                              )}
+                            </div>
+                          </Tabs>
                         </div>
-                      </Tabs>
-                    </div>
 
-                    {/* Monaco Editor */}
-                    <div className="flex-1 min-h-0">
-                      <PlaygroundEditor
-                        ref={editorHandleRef}
-                        playgroundId={id}
-                        activeFileId={activeFileId}
-                        openFileIds={openFileIds}
-                        activeFile={activeFile}
-                        content={activeFile?.content || ""}
-                        onContentChange={handleEditorContentChange}
-                        suggestion={aiSuggestions.suggestion}
-                        suggestionLoading={aiSuggestions.isLoading}
-                        suggestionPosition={aiSuggestions.position}
-                        suggestionError={aiSuggestions.error}
-                        suggestionErrorKind={aiSuggestions.errorKind}
-                        suggestionCooldownUntil={aiSuggestions.cooldownUntil}
-                        onDismissSuggestionError={aiSuggestions.dismissError}
-                        onAcceptSuggestion={aiSuggestions.acceptSuggestion}
-                        onRejectSuggestion={aiSuggestions.rejectSuggestion}
-                        onTriggerSuggestion={aiSuggestions.fetchSuggestion}
-                        isAIEnabled={aiSuggestions.isEnabled}
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-col h-full items-center justify-center text-muted-foreground gap-4">
-                    <FileText className="h-16 w-16 text-gray-300" />
-                    <div className="text-center">
-                      <p className="text-lg font-medium">No files open</p>
-                      <p className="text-sm text-gray-500">
-                        Select a file from the sidebar to start editing
-                      </p>
-                    </div>
-                  </div>
-                )}
+                        {/* Monaco Editor */}
+                        <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
+                          <PlaygroundEditor
+                            ref={editorHandleRef}
+                            playgroundId={id}
+                            activeFileId={activeFileId}
+                            openFileIds={openFileIds}
+                            activeFile={activeFile}
+                            content={activeFile?.content || ""}
+                            onContentChange={handleEditorContentChange}
+                            suggestion={aiSuggestions.suggestion}
+                            suggestionLoading={aiSuggestions.isLoading}
+                            suggestionPosition={aiSuggestions.position}
+                            suggestionError={aiSuggestions.error}
+                            suggestionErrorKind={aiSuggestions.errorKind}
+                            suggestionCooldownUntil={aiSuggestions.cooldownUntil}
+                            onDismissSuggestionError={aiSuggestions.dismissError}
+                            onAcceptSuggestion={aiSuggestions.acceptSuggestion}
+                            onRejectSuggestion={aiSuggestions.rejectSuggestion}
+                            onTriggerSuggestion={aiSuggestions.fetchSuggestion}
+                            isAIEnabled={aiSuggestions.isEnabled}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col h-full items-center justify-center text-muted-foreground gap-4">
+                        <FileText className="h-16 w-16 text-muted-foreground/40" />
+                        <div className="text-center">
+                          <p className="text-lg font-medium">No files open</p>
+                          <p className="text-sm text-muted-foreground">
+                            Select a file from the sidebar to start editing
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </ResizablePanel>
+
+                  <ResizableHandle />
+
+                  <ResizablePanel
+                    id="preview-panel"
+                    panelRef={previewPanelRef}
+                    defaultSize="45%"
+                    collapsible
+                    collapsedSize="0%"
+                    minSize="25%"
+                    className="min-w-0 min-h-0 overflow-hidden"
+                    onResize={(panelSize) => {
+                      const next = panelSize.asPercentage > 0.5;
+                      setIsPreviewVisible((prev) => (prev === next ? prev : next));
+                    }}
+                  >
+                    <WebContainerPreview
+                      playgroundId={id}
+                      playgroundLoading={isLoading}
+                      templateData={activeTemplateData}
+                      instance={instance}
+                      writeFileSync={writeFileSync}
+                      isLoading={containerLoading}
+                      error={containerError}
+                      serverUrl={serverUrl}
+                      onServerUrlChange={setServerUrl}
+                      sessionId={sessionId}
+                      onRetryBoot={retryBoot}
+                      onReconcileAfterMount={async () => {
+                        await handleRetryContainerSync();
+                      }}
+                      onHidePreview={handleTogglePreviewVisibility}
+                      onTerminalOutput={handleTerminalOutput}
+                      isVisible={isPreviewVisible}
+                      forceResetup={false}
+                    />
+                  </ResizablePanel>
+                </ResizablePanelGroup>
               </ResizablePanel>
 
-              <ResizableHandle className={isPreviewVisible ? "" : "hidden"} />
+              <ResizableHandle />
 
+              {/* Single Full-Width Persistent Terminal Panel */}
               <ResizablePanel
-                panelRef={previewPanelRef}
-                defaultSize={50}
+                id="terminal-panel"
+                panelRef={terminalPanelRef}
+                defaultSize="28%"
+                minSize="14%"
                 collapsible
-                collapsedSize={0}
-                minSize={20}
-                className={isPreviewVisible ? "" : "hidden"}
+                collapsedSize="0%"
+                className="min-w-0 min-h-0 overflow-hidden"
+                onResize={(panelSize) => {
+                  const next = panelSize.asPercentage > 0.5;
+                  setIsTerminalVisible((prev) => (prev === next ? prev : next));
+                  if (next) {
+                    terminalHandleRef.current?.fitTerminal();
+                  }
+                }}
               >
-                <WebContainerPreview
-                  playgroundId={id}
-                  playgroundLoading={isLoading}
-                  templateData={activeTemplateData}
-                  instance={instance}
-                  writeFileSync={writeFileSync}
-                  isLoading={containerLoading}
-                  error={containerError}
-                  serverUrl={serverUrl}
-                  onServerUrlChange={setServerUrl}
-                  sessionId={sessionId}
-                  onRetryBoot={retryBoot}
-                  onReconcileAfterMount={async () => {
-                    await handleRetryContainerSync();
-                  }}
-                  isVisible={isPreviewVisible}
-                  forceResetup={false}
-                  onTerminalReady={handleTerminalReady}
-                />
+                <div className="h-full w-full min-w-0 min-h-0 overflow-hidden bg-background p-1.5 pt-1">
+                  <TerminalComponent
+                    ref={terminalHandleRef}
+                    playgroundId={id}
+                    sessionId={sessionId}
+                    isVisible={isTerminalVisible}
+                    webContainerInstance={instance}
+                    theme="dark"
+                    onHideTerminal={handleToggleTerminalVisibility}
+                    className="h-full"
+                  />
+                </div>
               </ResizablePanel>
             </ResizablePanelGroup>
           </div>

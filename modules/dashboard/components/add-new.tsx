@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { createPlayground } from "@/modules/dashboard/actions";
@@ -21,7 +20,6 @@ const AddNewButton = ({
   className,
 }: AddNewButtonProps) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const router = useRouter();
 
   const handleSubmit = async (data: {
     title: string;
@@ -38,8 +36,9 @@ const AddNewButton = ({
         type: "success",
       });
       setIsModalOpen(false);
-      router.refresh();
-      router.push(`/playground/${res.id}`);
+      // Full-document navigation ensures /playground/[id] receives COOP/COEP headers for WebContainer boot.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.assign(`/playground/${encodeURIComponent(res.id)}`);
     } catch (error) {
       console.error("Failed to create playground:", error);
       toast.add({

@@ -313,7 +313,7 @@ export const AIChatSidePanel: React.FC<AIChatSidePanelProps> = ({
         side="right"
         showOverlay={false}
         data-non-modal="true"
-        className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-lg"
+        className="flex h-svh w-full flex-col gap-0 border-l border-border p-0 sm:w-[400px] sm:max-w-[400px] lg:w-[420px] lg:max-w-[420px]"
       >
         <SheetHeader className="border-b px-4 py-3 pr-12">
           <div className="flex items-center justify-between gap-2">
