@@ -37,6 +37,8 @@
     "modules/auth/actions/index.ts",
     "modules/dashboard/actions/index.ts",
     "modules/dashboard/lib/project-table-state.ts",
+    "modules/dashboard/lib/dashboard-filters.ts",
+    "modules/dashboard/lib/framework-meta.ts",
     "modules/playground/actions/index.ts",
     "modules/playground/hooks/useFileExplorer.tsx",
     "modules/playground/hooks/usePlayground.tsx",

@@ -14,8 +14,9 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        // Apply to all routes
-        source: '/:path*',
+        // WebContainers (SharedArrayBuffer) only run inside /playground/*;
+        // scoping COOP/COEP here prevents blocking cross-origin OAuth avatars on /dashboard.
+        source: '/playground/:path*',
         headers: [
           {
             key: 'Cross-Origin-Opener-Policy',

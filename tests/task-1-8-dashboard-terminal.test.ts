@@ -212,5 +212,115 @@ export async function runTask18DashboardTerminalTests(compiledRoot: string) {
     assert.ok(helpLines.some((l: string) => l.includes("Delegated WebContainer commands")));
   }
 
+  // 5. Dashboard Filters, Sorting, Stats & Framework Metadata
+  // ------------------------------------------------------------
+  {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const filters = require(path.join(
+      compiledRoot,
+      "modules/dashboard/lib/dashboard-filters.js"
+    ));
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const frameworkMeta = require(path.join(
+      compiledRoot,
+      "modules/dashboard/lib/framework-meta.js"
+    ));
+
+    const nowMs = new Date("2026-12-24T12:00:00.000Z").getTime();
+    const user = {
+      id: "u1",
+      name: "Ada",
+      email: "ada@example.com",
+      image: null,
+      role: "USER",
+      createdAt: new Date("2026-01-01"),
+      updatedAt: new Date("2026-01-01"),
+    };
+    const items = [
+      {
+        id: "a",
+        title: "Zebra API",
+        description: "Fast hono service",
+        template: "HONO",
+        userId: "u1",
+        createdAt: new Date("2026-12-01T00:00:00.000Z"),
+        updatedAt: new Date("2026-12-23T00:00:00.000Z"),
+        user,
+        Starmark: [{ isMarked: true }],
+      },
+      {
+        id: "b",
+        title: "Alpha Web",
+        description: "React landing page",
+        template: "REACT",
+        userId: "u1",
+        createdAt: new Date("2026-12-20T00:00:00.000Z"),
+        updatedAt: new Date("2026-12-10T00:00:00.000Z"),
+        user,
+        Starmark: [{ isMarked: false }],
+      },
+      {
+        id: "c",
+        title: "Middle Next",
+        description: "Next app router",
+        template: "NEXTJS",
+        userId: "u1",
+        createdAt: new Date("2026-12-15T00:00:00.000Z"),
+        updatedAt: new Date("2026-12-24T00:00:00.000Z"),
+        user,
+        Starmark: [{ isMarked: true }],
+      },
+    ];
+
+    assert.deepEqual(
+      filters.sortProjectsByUpdatedDesc(items).map((p: { id: string }) => p.id),
+      ["c", "a", "b"]
+    );
+    assert.deepEqual(filters.computeDashboardStats(items, nowMs), {
+      total: 3,
+      starred: 2,
+      modifiedLast7Days: 2,
+    });
+    assert.deepEqual(filters.getAvailableTemplates(items), ["HONO", "NEXTJS", "REACT"]);
+
+    assert.deepEqual(
+      filters
+        .filterAndSortProjects(items, {
+          searchQuery: "service",
+          template: "ALL",
+          starredOnly: true,
+          sortBy: "updated",
+        })
+        .map((p: { id: string }) => p.id),
+      ["a"]
+    );
+    assert.deepEqual(
+      filters
+        .filterAndSortProjects(items, {
+          searchQuery: "",
+          template: "ALL",
+          starredOnly: false,
+          sortBy: "created",
+        })
+        .map((p: { id: string }) => p.id),
+      ["b", "c", "a"]
+    );
+    assert.deepEqual(
+      filters
+        .filterAndSortProjects(items, {
+          searchQuery: "",
+          template: "ALL",
+          starredOnly: false,
+          sortBy: "name",
+        })
+        .map((p: { id: string }) => p.id),
+      ["b", "c", "a"]
+    );
+
+    assert.equal(frameworkMeta.getFrameworkMeta("NEXTJS").invertOnDark, true);
+    assert.equal(frameworkMeta.getFrameworkMeta("REACT").invertOnDark, false);
+    assert.equal(frameworkMeta.getFrameworkMeta("REACT").iconSrc, "/react.svg");
+  }
+
   console.log("ALL TASK 1.8 DASHBOARD & TERMINAL TESTS PASSED");
 }
