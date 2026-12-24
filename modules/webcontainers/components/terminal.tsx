@@ -11,6 +11,14 @@ import { Input } from "@/components/ui/input";
 import { Search, Copy, Trash2, Download } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { sanitizeTerminalCommand } from "@/modules/playground/lib/ai-chat-utils";
+import {
+  applyTerminalLineEdit,
+  buildTerminalHelpLines,
+  formatTerminalPrompt,
+  parseTerminalCommandLine,
+  resolveTerminalPath,
+  toWebContainerRelativePath,
+} from "@/modules/webcontainers/lib/terminal-utils";
 import { webContainerManager, type TrackedProcess } from "@/modules/webcontainers/lib/webcontainer-manager";
 
 interface TerminalProps {
@@ -21,10 +29,13 @@ interface TerminalProps {
   className?: string;
   theme?: "dark" | "light";
   webContainerInstance?: {
+    fs?: {
+      readdir?: (path: string) => Promise<unknown[]>;
+    };
     spawn: (
       cmd: string,
       args: string[],
-      options?: { terminal?: { cols: number; rows: number } }
+      options?: { cwd?: string; terminal?: { cols: number; rows: number } }
     ) => Promise<TrackedProcess & { output: ReadableStream<string>; exit: Promise<number> }>;
   } | null;
 }
@@ -86,20 +97,6 @@ const TERMINAL_THEMES = {
   },
 } as const;
 
-function parseCommandLine(input: string): string[] {
-  const tokens = input.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g);
-  if (!tokens) return [];
-  return tokens.map((token) => {
-    if (
-      (token.startsWith('"') && token.endsWith('"')) ||
-      (token.startsWith("'") && token.endsWith("'"))
-    ) {
-      return token.slice(1, -1);
-    }
-    return token;
-  });
-}
-
 const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
   playgroundId = "",
   sessionId = 0,
@@ -129,6 +126,7 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
   // Command line state
   const currentLine = useRef<string>("");
   const cursorPosition = useRef<number>(0);
+  const currentCwdRef = useRef<string>("/");
   const commandHistory = useRef<string[]>([]);
   const historyIndex = useRef<number>(-1);
   const currentProcess = useRef<{ proc: TrackedProcess; sessionId: number } | null>(null);
@@ -163,9 +161,25 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
     }, delayMs);
   }, []);
 
+  const redrawPromptLine = useCallback(
+    (prevLength: number, nextLine: string, nextCursor: number) => {
+      const activeTerm = term.current;
+      if (!activeTerm) return;
+      const prompt = formatTerminalPrompt(currentCwdRef.current);
+      const clearWidth = Math.max(prevLength, nextLine.length);
+      activeTerm.write("\r" + prompt + " ".repeat(clearWidth) + "\r" + prompt + nextLine);
+      const moveLeft = nextLine.length - nextCursor;
+      if (moveLeft > 0) {
+        activeTerm.write(`\x1b[${moveLeft}D`);
+      }
+    },
+    []
+  );
+
   const writePrompt = useCallback(() => {
     if (term.current && mountedRef.current) {
-      term.current.write("\r\n$ ");
+      const prompt = formatTerminalPrompt(currentCwdRef.current);
+      term.current.write(`\r\n${prompt}`);
       currentLine.current = "";
       cursorPosition.current = 0;
     }
@@ -204,15 +218,14 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
       }
 
       const prevLength = currentLine.current.length;
-      term.current.write("\r$ " + " ".repeat(prevLength) + "\r$ ");
-      term.current.write(sanitized.command);
       currentLine.current = sanitized.command;
       cursorPosition.current = sanitized.command.length;
       historyIndex.current = -1;
+      redrawPromptLine(prevLength, sanitized.command, sanitized.command.length);
       term.current.focus();
       return true;
     },
-  }), [clearTerminal, scheduleFit]);
+  }), [clearTerminal, redrawPromptLine, scheduleFit]);
 
   const executeCommand = useCallback(async (command: string) => {
     const activeTerm = term.current;
@@ -249,8 +262,62 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
 
     if (trimmed === "help") {
       activeTerm.writeln("");
-      activeTerm.writeln("Built-in commands: help, clear, history, Ctrl+C (stop process)");
-      activeTerm.writeln("Container shell commands: ls, cat, npm, node, npx");
+      for (const line of buildTerminalHelpLines()) {
+        activeTerm.writeln(line);
+      }
+      writePrompt();
+      return;
+    }
+
+    const parsed = parseTerminalCommandLine(trimmed);
+    if (!parsed.ok) {
+      activeTerm.writeln(`\r\n${parsed.error}`);
+      writePrompt();
+      return;
+    }
+
+    const parts = parsed.args;
+    if (parts.length === 0) {
+      writePrompt();
+      return;
+    }
+
+    const [cmd, ...args] = parts;
+
+    if (cmd === "pwd") {
+      activeTerm.writeln(`\r\n${currentCwdRef.current}`);
+      writePrompt();
+      return;
+    }
+
+    if (cmd === "cd") {
+      if (!activeInstance) {
+        activeTerm.writeln("\r\nWebContainer is not ready yet. Please wait for boot to finish.");
+        writePrompt();
+        return;
+      }
+
+      if (args.length > 1) {
+        activeTerm.writeln("\r\ncd: too many arguments");
+        writePrompt();
+        return;
+      }
+
+      const targetArg = args[0];
+      const nextCwd = resolveTerminalPath(currentCwdRef.current, targetArg);
+      const wcTargetPath = toWebContainerRelativePath(nextCwd);
+
+      if (activeInstance.fs?.readdir) {
+        try {
+          await activeInstance.fs.readdir(wcTargetPath);
+        } catch {
+          activeTerm.writeln(`\r\ncd: ${targetArg ?? "/"}: No such directory`);
+          writePrompt();
+          return;
+        }
+      }
+
+      currentCwdRef.current = nextCwd;
       writePrompt();
       return;
     }
@@ -261,17 +328,10 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
       return;
     }
 
-    const parts = parseCommandLine(trimmed);
-    if (parts.length === 0) {
-      writePrompt();
-      return;
-    }
-
-    const [cmd, ...args] = parts;
-
     try {
       activeTerm.writeln("");
       const proc = await activeInstance.spawn(cmd, args, {
+        cwd: toWebContainerRelativePath(currentCwdRef.current),
         terminal: {
           cols: activeTerm.cols,
           rows: activeTerm.rows,
@@ -351,79 +411,75 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
   const handleTerminalInput = useCallback((data: string) => {
     if (!term.current) return;
 
-    switch (data) {
-      case "\r":
-        void executeCommandRef.current(currentLine.current);
-        break;
+    if (data === "\r") {
+      void executeCommandRef.current(currentLine.current);
+      return;
+    }
 
-      case "\u007F":
-        if (cursorPosition.current > 0) {
-          currentLine.current =
-            currentLine.current.slice(0, cursorPosition.current - 1) +
-            currentLine.current.slice(cursorPosition.current);
-          cursorPosition.current -= 1;
-          term.current.write("\b \b");
+    if (data === "\u0003") {
+      if (currentProcess.current) {
+        try {
+          currentProcess.current.proc.kill();
+        } catch {
+          // ignore
         }
-        break;
+        currentProcess.current = null;
+      }
+      term.current.writeln("^C");
+      writePromptRef.current();
+      return;
+    }
 
-      case "\u0003":
-        if (currentProcess.current) {
-          try {
-            currentProcess.current.proc.kill();
-          } catch {
-            // ignore
-          }
-          currentProcess.current = null;
+    if (data === "\u001b[A") {
+      if (commandHistory.current.length > 0) {
+        const prevLength = currentLine.current.length;
+        if (historyIndex.current === -1) {
+          historyIndex.current = commandHistory.current.length - 1;
+        } else if (historyIndex.current > 0) {
+          historyIndex.current -= 1;
         }
-        term.current.writeln("^C");
-        writePromptRef.current();
-        break;
+        const historyCommand = commandHistory.current[historyIndex.current];
+        currentLine.current = historyCommand;
+        cursorPosition.current = historyCommand.length;
+        redrawPromptLine(prevLength, historyCommand, historyCommand.length);
+      }
+      return;
+    }
 
-      case "\u001b[A":
-        if (commandHistory.current.length > 0) {
-          if (historyIndex.current === -1) {
-            historyIndex.current = commandHistory.current.length - 1;
-          } else if (historyIndex.current > 0) {
-            historyIndex.current -= 1;
-          }
+    if (data === "\u001b[B") {
+      if (historyIndex.current !== -1) {
+        const prevLength = currentLine.current.length;
+        if (historyIndex.current < commandHistory.current.length - 1) {
+          historyIndex.current += 1;
           const historyCommand = commandHistory.current[historyIndex.current];
-          term.current.write("\r$ " + " ".repeat(currentLine.current.length) + "\r$ ");
-          term.current.write(historyCommand);
           currentLine.current = historyCommand;
           cursorPosition.current = historyCommand.length;
+          redrawPromptLine(prevLength, historyCommand, historyCommand.length);
+        } else {
+          historyIndex.current = -1;
+          currentLine.current = "";
+          cursorPosition.current = 0;
+          redrawPromptLine(prevLength, "", 0);
         }
-        break;
-
-      case "\u001b[B":
-        if (historyIndex.current !== -1) {
-          if (historyIndex.current < commandHistory.current.length - 1) {
-            historyIndex.current += 1;
-            const historyCommand = commandHistory.current[historyIndex.current];
-            term.current.write("\r$ " + " ".repeat(currentLine.current.length) + "\r$ ");
-            term.current.write(historyCommand);
-            currentLine.current = historyCommand;
-            cursorPosition.current = historyCommand.length;
-          } else {
-            historyIndex.current = -1;
-            term.current.write("\r$ " + " ".repeat(currentLine.current.length) + "\r$ ");
-            currentLine.current = "";
-            cursorPosition.current = 0;
-          }
-        }
-        break;
-
-      default:
-        if (data >= " " || data === "\t") {
-          currentLine.current =
-            currentLine.current.slice(0, cursorPosition.current) +
-            data +
-            currentLine.current.slice(cursorPosition.current);
-          cursorPosition.current += 1;
-          term.current.write(data);
-        }
-        break;
+      }
+      return;
     }
-  }, []);
+
+    const editResult = applyTerminalLineEdit(currentLine.current, cursorPosition.current, data);
+    if (!editResult.handled) {
+      return;
+    }
+
+    const prevLength = currentLine.current.length;
+    const lineChanged = editResult.line !== currentLine.current;
+    const cursorChanged = editResult.cursor !== cursorPosition.current;
+    currentLine.current = editResult.line;
+    cursorPosition.current = editResult.cursor;
+
+    if (lineChanged || cursorChanged) {
+      redrawPromptLine(prevLength, editResult.line, editResult.cursor);
+    }
+  }, [redrawPromptLine]);
 
   // Initialize xterm ONCE per component mount; never recreate when instance/theme changes
   useEffect(() => {
@@ -525,6 +581,9 @@ const TerminalComponent = forwardRef<TerminalRef, TerminalProps>(({
         currentProcess.current = null;
       }
       connectedBannerKeyRef.current = "";
+      currentCwdRef.current = "/";
+      commandHistory.current = [];
+      historyIndex.current = -1;
       if (term.current) {
         term.current.clear();
         term.current.writeln("🚀 WebContainer Terminal");

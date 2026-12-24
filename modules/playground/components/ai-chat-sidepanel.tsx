@@ -303,9 +303,16 @@ export const AIChatSidePanel: React.FC<AIChatSidePanelProps> = ({
   const hasActiveFile = Boolean(activeFileFallback);
 
   return (
-    <Sheet open={isOpen} onOpenChange={(open) => !open && onClose()}>
+    <Sheet
+      open={isOpen}
+      modal={false}
+      disablePointerDismissal
+      onOpenChange={(open) => !open && onClose()}
+    >
       <SheetContent
         side="right"
+        showOverlay={false}
+        data-non-modal="true"
         className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-lg"
       >
         <SheetHeader className="border-b px-4 py-3 pr-12">

@@ -36,10 +36,18 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import Link from "next/link"
-import { useState } from "react"
+import { useMemo, useState } from "react"
+import { useRouter } from "next/navigation"
 import { MoreHorizontal, Edit3, Trash2, ExternalLink, Copy, Download, Eye, Star, StarOff } from "lucide-react"
 import { toast } from "@/components/ui/toast"
 import { toggleStarMarked } from "@/modules/dashboard/actions"
+import {
+  applyProjectOverlays,
+  createEmptyOverlays,
+  pruneSettledOverlays,
+  removeOverlayKey,
+  type ProjectTableOverlays,
+} from "../lib/project-table-state"
 
 
 interface ProjectTableProps {
@@ -60,9 +68,21 @@ export default function ProjectTable({
   onUpdateProject,
   onDeleteProject,
   onDuplicateProject,
-  onMarkasFavorite,
 }: ProjectTableProps) {
-  const [projectList, setProjectList] = useState(projects)
+  const router = useRouter()
+  const [projectListVersion, setProjectListVersion] = useState(projects)
+  const [overlays, setOverlays] = useState<ProjectTableOverlays>(createEmptyOverlays)
+
+  // Reset settled optimistic entries whenever a fresh authoritative server snapshot arrives
+  if (projectListVersion !== projects) {
+    setProjectListVersion(projects)
+    setOverlays((current) => pruneSettledOverlays(current))
+  }
+
+  const projectList = useMemo(
+    () => applyProjectOverlays(projects, overlays),
+    [projects, overlays]
+  )
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [editDialogOpen, setEditDialogOpen] = useState(false)
   const [selectedProject, setSelectedProject] = useState<Project | null>(null)
@@ -83,23 +103,38 @@ export default function ProjectTable({
 
   const handleUpdateProject = async () => {
     if (!selectedProject || !onUpdateProject) return
+    const targetId = selectedProject.id
+    const nextEdit = { title: editData.title, description: editData.description }
     setIsLoading(true)
+    setOverlays((current) => ({
+      ...current,
+      edits: {
+        ...current.edits,
+        [targetId]: { ...nextEdit, settled: false },
+      },
+    }))
+
     try {
-      await onUpdateProject(selectedProject.id, editData)
-      // Instantly patch the row in local state
-      setProjectList((current) =>
-        current.map((p) =>
-          p.id === selectedProject.id
-            ? { ...p, title: editData.title, description: editData.description }
-            : p
-        )
-      )
+      await onUpdateProject(targetId, nextEdit)
+      setOverlays((current) => {
+        const entry = current.edits[targetId]
+        if (!entry) return current
+        return {
+          ...current,
+          edits: {
+            ...current.edits,
+            [targetId]: { ...entry, settled: true },
+          },
+        }
+      })
       setEditDialogOpen(false)
+      router.refresh()
       toast.add({
         title: "Project updated successfully",
         type: "success",
       })
     } catch (error) {
+      setOverlays((current) => removeOverlayKey(current, "edits", targetId))
       toast.add({
         title: "Error updating project",
         type: "error",
@@ -111,38 +146,44 @@ export default function ProjectTable({
   }
 
   const handleMarkasFavorite = async (project: Project) => {
+    const targetId = project.id
     const nextValue = !(project.Starmark?.[0]?.isMarked ?? false)
 
-    // Optimistic update
-    setProjectList((current) =>
-      current.map((item) =>
-        item.id === project.id
-          ? { ...item, Starmark: [{ isMarked: nextValue }] }
-          : item,
-      ),
-    )
-    setFavoriteLoadingIds((prev) => new Set(prev).add(project.id))
+    // Optimistic per-item update (preserves concurrent changes to other projects)
+    setOverlays((current) => ({
+      ...current,
+      stars: {
+        ...current.stars,
+        [targetId]: { isMarked: nextValue, settled: false },
+      },
+    }))
+    setFavoriteLoadingIds((prev) => new Set(prev).add(targetId))
 
     try {
-      const result = await toggleStarMarked(project.id, nextValue)
+      const result = await toggleStarMarked(targetId, nextValue)
 
       if (!result.success) {
-        // Revert on failure
-        setProjectList((current) =>
-          current.map((item) =>
-            item.id === project.id
-              ? { ...item, Starmark: [{ isMarked: !nextValue }] }
-              : item,
-          ),
-        )
         throw new Error(result.error ?? "Failed to update favorite")
       }
 
+      setOverlays((current) => {
+        const entry = current.stars[targetId]
+        if (!entry) return current
+        return {
+          ...current,
+          stars: {
+            ...current.stars,
+            [targetId]: { ...entry, settled: true },
+          },
+        }
+      })
+      router.refresh()
       toast.add({
         title: nextValue ? "Added to favorites" : "Removed from favorites",
         type: "success",
       })
     } catch (error) {
+      setOverlays((current) => removeOverlayKey(current, "stars", targetId))
       console.error("Error toggling favorite:", error)
       toast.add({
         title: "Error updating favorite",
@@ -151,7 +192,7 @@ export default function ProjectTable({
     } finally {
       setFavoriteLoadingIds((prev) => {
         const next = new Set(prev)
-        next.delete(project.id)
+        next.delete(targetId)
         return next
       })
     }
@@ -159,21 +200,38 @@ export default function ProjectTable({
 
   const handleDeleteProject = async () => {
     if (!selectedProject || !onDeleteProject) return
-    // Snapshot for rollback, then optimistically remove
-    const snapshot = projectList
-    setProjectList((current) => current.filter((p) => p.id !== selectedProject.id))
+    const targetId = selectedProject.id
+    setOverlays((current) => ({
+      ...current,
+      deletes: {
+        ...current.deletes,
+        [targetId]: { settled: false },
+      },
+    }))
     setDeleteDialogOpen(false)
     setSelectedProject(null)
     setIsLoading(true)
     try {
-      await onDeleteProject(selectedProject.id)
+      await onDeleteProject(targetId)
+      setOverlays((current) => {
+        const entry = current.deletes[targetId]
+        if (!entry) return current
+        return {
+          ...current,
+          deletes: {
+            ...current.deletes,
+            [targetId]: { settled: true },
+          },
+        }
+      })
+      router.refresh()
       toast.add({
         title: "Project deleted successfully",
         type: "success",
       })
     } catch (error) {
-      // Revert on failure
-      setProjectList(snapshot)
+      // Roll back only this project without affecting concurrent mutations
+      setOverlays((current) => removeOverlayKey(current, "deletes", targetId))
       toast.add({
         title: "Error deleting project",
         type: "error",
@@ -190,12 +248,18 @@ export default function ProjectTable({
     try {
       const result = await onDuplicateProject(project.id) as Project | undefined
       if (result) {
-        // Append the new duplicate with the same user info
-        setProjectList((current) => [
+        setOverlays((current) => ({
           ...current,
-          { ...result, user: project.user, Starmark: [] } as Project,
-        ])
+          duplicates: {
+            ...current.duplicates,
+            [result.id]: {
+              project: { ...result, user: project.user, Starmark: [] } as Project,
+              settled: true,
+            },
+          },
+        }))
       }
+      router.refresh()
       toast.add({
         title: "Project duplicated successfully",
         type: "success",
@@ -258,8 +322,7 @@ export default function ProjectTable({
                     <div className="w-8 h-8 rounded-full overflow-hidden">
                       <Image
                         src={project.user.image || "/placeholder.svg"}
-                        // @ts-ignore
-                        alt={project.user.name}
+                        alt={project.user.name ?? "User avatar"}
                         width={32}
                         height={32}
                         className="object-cover"
@@ -346,7 +409,7 @@ export default function ProjectTable({
           <DialogHeader>
             <DialogTitle>Edit Project</DialogTitle>
             <DialogDescription>
-              Make changes to your project details here. Click save when you're done.
+              Make changes to your project details here. Click save when you&apos;re done.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
@@ -387,7 +450,7 @@ export default function ProjectTable({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Project</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete "{selectedProject?.title}"? This action cannot be undone. All files and
+              Are you sure you want to delete &quot;{selectedProject?.title}&quot;? This action cannot be undone. All files and
               data associated with this project will be permanently removed.
             </AlertDialogDescription>
           </AlertDialogHeader>

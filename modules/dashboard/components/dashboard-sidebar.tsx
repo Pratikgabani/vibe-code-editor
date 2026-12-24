@@ -1,6 +1,5 @@
 "use client"
 
-import { useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
@@ -12,7 +11,6 @@ import {
   LayoutDashboard,
   Lightbulb,
   type LucideIcon,
-  Plus,
   Settings,
   Star,
   Terminal,
@@ -20,7 +18,6 @@ import {
   Database,
   FlameIcon,
 } from "lucide-react"
-import { Button } from "@/components/ui/button"
 import {
   Sidebar,
   SidebarContent,
@@ -59,8 +56,8 @@ const lucideIconMap: Record<string, LucideIcon> = {
 
 export function DashboardSidebar({ initialPlaygroundData }: { initialPlaygroundData: PlaygroundData[] }) {
   const pathname = usePathname()
-  const [starredPlaygrounds, setStarredPlaygrounds] = useState(initialPlaygroundData.filter((p) => p.starred))
-  const [recentPlaygrounds, setRecentPlaygrounds] = useState(initialPlaygroundData)
+  const recentPlaygrounds = initialPlaygroundData
+  const starredPlaygrounds = initialPlaygroundData.filter((p) => p.starred)
 
   return (
     <Sidebar variant="inset" collapsible="icon" className="border border-r">
@@ -98,9 +95,6 @@ export function DashboardSidebar({ initialPlaygroundData }: { initialPlaygroundD
             <Star className="h-4 w-4 mr-2" />
             Starred
           </SidebarGroupLabel>
-          <SidebarGroupAction title="Add starred playground">
-            <Plus className="h-4 w-4" />
-          </SidebarGroupAction>
           <SidebarGroupContent>
             <SidebarMenu>
 
@@ -134,7 +128,7 @@ export function DashboardSidebar({ initialPlaygroundData }: { initialPlaygroundD
             <History className="h-4 w-4 mr-2" />
             Recent
           </SidebarGroupLabel>
-          <SidebarGroupAction title="Create new playground">
+          <SidebarGroupAction render={<Link href="/dashboard" />} title="Go to dashboard to create a playground">
             <FolderPlus className="h-4 w-4" />
           </SidebarGroupAction>
           <SidebarGroupContent>
@@ -159,7 +153,7 @@ export function DashboardSidebar({ initialPlaygroundData }: { initialPlaygroundD
                 })
               )}
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link href="/playgrounds" />} tooltip="View all">
+                <SidebarMenuButton render={<Link href="/dashboard" />} tooltip="View all playgrounds">
                   <>
                     <span className="text-sm text-muted-foreground">View all playgrounds</span>
                   </>
@@ -172,10 +166,10 @@ export function DashboardSidebar({ initialPlaygroundData }: { initialPlaygroundD
       <SidebarFooter>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton render={<Link href="/settings" />} tooltip="Settings">
+            <SidebarMenuButton disabled aria-disabled="true" tooltip="Settings (Coming soon)">
               <>
                 <Settings className="h-4 w-4" />
-                <span>Settings</span>
+                <span>Settings (Soon)</span>
               </>
             </SidebarMenuButton>
           </SidebarMenuItem>

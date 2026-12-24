@@ -8,7 +8,6 @@ export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 interface PlaygroundData {
   id?: string;
   title?: string;
-  name?: string;
   templateFile?: Array<{ content: unknown }>;
   [key: string]: unknown;
 }
@@ -49,6 +48,31 @@ function isTemplateFolder(value: unknown): value is TemplateFolder {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as Record<string, unknown>;
   return typeof candidate.folderName === 'string' && Array.isArray(candidate.items);
+}
+
+export function classifyPlaygroundLoadError(error: unknown, httpStatus?: number): string {
+  if (httpStatus === 401) {
+    return 'Your session has expired. Please sign in again.';
+  }
+  if (httpStatus === 403) {
+    return 'You do not have permission to access this playground.';
+  }
+  if (httpStatus === 404) {
+    return 'Playground not found or it may have been deleted.';
+  }
+
+  const rawMessage = error instanceof Error ? error.message.toLowerCase() : '';
+  if (rawMessage.includes('unauthorized') || rawMessage.includes('not authenticated')) {
+    return 'Your session has expired. Please sign in again.';
+  }
+  if (rawMessage.includes('forbidden') || rawMessage.includes('permission')) {
+    return 'You do not have permission to access this playground.';
+  }
+  if (rawMessage.includes('not found')) {
+    return 'Playground not found or it may have been deleted.';
+  }
+
+  return 'Failed to load playground data. Please try again.';
 }
 
 export function parseSavedTemplateContent(rawContent: unknown): TemplateFolder | null {
@@ -152,7 +176,13 @@ export const usePlayground = (id: string): UsePlaygroundReturn => {
       if (loadRequestIdRef.current !== requestId || controller.signal.aborted) {
         return;
       }
-      if (!res.ok) throw new Error(`Failed to load template: ${res.status}`);
+      if (!res.ok) {
+        const statusErr = new Error(`Failed to load template: ${res.status}`) as Error & {
+          httpStatus?: number;
+        };
+        statusErr.httpStatus = res.status;
+        throw statusErr;
+      }
 
       const templateRes = await res.json();
       if (loadRequestIdRef.current !== requestId || controller.signal.aborted) {
@@ -190,12 +220,16 @@ export const usePlayground = (id: string): UsePlaygroundReturn => {
         return;
       }
       console.error('Error loading playground:', err);
+      const httpStatus =
+        err && typeof err === 'object' && 'httpStatus' in err
+          ? Number((err as { httpStatus?: unknown }).httpStatus)
+          : undefined;
       setLoadedState({
         id: targetId,
         playgroundData: null,
         templateData: null,
         isLoading: false,
-        error: 'Failed to load playground data',
+        error: classifyPlaygroundLoadError(err, Number.isFinite(httpStatus) ? httpStatus : undefined),
       });
       toast.add({
         title: 'Error loading playground',

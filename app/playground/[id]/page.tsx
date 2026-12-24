@@ -7,6 +7,7 @@ import { SidebarInset, SidebarTrigger } from "@/components/ui/sidebar";
 import { TemplateFileTree } from "@/modules/playground/components/playground-explorer";
 import type { TemplateFile } from "@/modules/playground/lib/path-to-json";
 import { useParams } from "next/navigation";
+import Link from "next/link";
 // import { toast } from "sonner";
 import { toast } from "@/components/ui/toast";
 import {
@@ -89,6 +90,7 @@ const MainPlaygroundPage: React.FC = () => {
     isSaving,
     saveStatus,
     saveError,
+    loadPlayground,
     saveTemplateData,
   } = usePlayground(id);
   const aiSuggestions = useAISuggestions();
@@ -146,19 +148,15 @@ const MainPlaygroundPage: React.FC = () => {
     });
   }, [previewPanelRef]);
 
-  const lastSyncedContent = useRef<Map<string, string>>(new Map());
   const workspaceQueueRef = useRef(createAsyncOperationQueue());
   const resetAIForProject = aiSuggestions.resetForProject;
 
   // Reset Zustand explorer & AI suggestion state whenever project ID changes or playground unmounts
   React.useEffect(() => {
-    const syncedContentMap = lastSyncedContent.current;
-    syncedContentMap.clear();
     resetExplorer(id);
     resetAIForProject(id);
 
     return () => {
-      syncedContentMap.clear();
       resetExplorer("");
     };
   }, [id, resetExplorer, resetAIForProject]);
@@ -313,7 +311,6 @@ const MainPlaygroundPage: React.FC = () => {
           for (const item of filesToSync) {
             try {
               await writeFileSync(item.filePath, item.content);
-              lastSyncedContent.current.set(item.id, item.content);
             } catch (syncError) {
               console.error(`Error syncing ${item.filePath} to WebContainer:`, syncError);
               webContainerFailed.push(item.label);
@@ -415,7 +412,11 @@ const MainPlaygroundPage: React.FC = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const hasOpenDialog =
         confirmationOpenRef.current ||
-        Boolean(document.querySelector('[role="dialog"], [role="alertdialog"]'));
+        Boolean(
+          document.querySelector(
+            '[role="dialog"]:not([data-non-modal="true"]), [role="alertdialog"]'
+          )
+        );
       const decision = getSaveShortcutAction(e, hasOpenDialog);
       if (decision.preventDefault) {
         e.preventDefault();
@@ -513,9 +514,14 @@ const MainPlaygroundPage: React.FC = () => {
           Something went wrong
         </h2>
         <p className="text-gray-600 mb-4">{error}</p>
-        <Button onClick={() => window.location.reload()} variant="destructive">
-          Try Again
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button onClick={() => void loadPlayground()} variant="destructive">
+            Try Again
+          </Button>
+          <Button render={<Link href="/dashboard" />} variant="outline">
+            Back to Dashboard
+          </Button>
+        </div>
       </div>
     );
   }
@@ -554,9 +560,14 @@ const MainPlaygroundPage: React.FC = () => {
         <h2 className="text-xl font-semibold text-amber-600 mb-2">
           No template data available
         </h2>
-        <Button onClick={() => window.location.reload()} variant="outline">
-          Reload Template
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button onClick={() => void loadPlayground()} variant="outline">
+            Reload Template
+          </Button>
+          <Button render={<Link href="/dashboard" />} variant="ghost">
+            Back to Dashboard
+          </Button>
+        </div>
       </div>
     );
   }
@@ -589,7 +600,7 @@ const MainPlaygroundPage: React.FC = () => {
             <div className="flex flex-1 items-center gap-2">
               <div className="flex flex-col flex-1">
                 <h1 className="text-sm font-medium">
-                  {playgroundData?.title || playgroundData?.name || "Code Playground"}
+                  {playgroundData?.title || "Code Playground"}
                 </h1>
                 <p className="text-xs text-muted-foreground">
                   {openFiles.length} file(s) open
@@ -619,33 +630,37 @@ const MainPlaygroundPage: React.FC = () => {
                 )}
 
                 <Tooltip>
-                  <TooltipTrigger>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        void handleSave().catch(() => {});
-                      }}
-                      disabled={!activeFile || !activeFile.hasUnsavedChanges || isSaving}
-                    >
-                      <Save className="h-4 w-4" />
-                    </Button>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          void handleSave().catch(() => {});
+                        }}
+                        disabled={!activeFile || !activeFile.hasUnsavedChanges || isSaving}
+                      />
+                    }
+                  >
+                    <Save className="h-4 w-4" />
                   </TooltipTrigger>
                   <TooltipContent>Save (Ctrl+S)</TooltipContent>
                 </Tooltip>
 
                 <Tooltip>
-                  <TooltipTrigger>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        void handleSaveAll().catch(() => {});
-                      }}
-                      disabled={!hasUnsavedChanges || isSaving}
-                    >
-                      <Save className="h-4 w-4" /> All
-                    </Button>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          void handleSaveAll().catch(() => {});
+                        }}
+                        disabled={!hasUnsavedChanges || isSaving}
+                      />
+                    }
+                  >
+                    <Save className="h-4 w-4" /> All
                   </TooltipTrigger>
                   <TooltipContent>Save All (Ctrl+Shift+S)</TooltipContent>
                 </Tooltip>
@@ -671,10 +686,10 @@ const MainPlaygroundPage: React.FC = () => {
                 />
 
                 <DropdownMenu>
-                  <DropdownMenuTrigger>
-                    <Button size="sm" variant="outline">
-                      <Settings className="h-4 w-4" />
-                    </Button>
+                  <DropdownMenuTrigger
+                    render={<Button size="sm" variant="outline" />}
+                  >
+                    <Settings className="h-4 w-4" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem onClick={handleTogglePreviewVisibility}>
@@ -804,6 +819,9 @@ const MainPlaygroundPage: React.FC = () => {
                   onServerUrlChange={setServerUrl}
                   sessionId={sessionId}
                   onRetryBoot={retryBoot}
+                  onReconcileAfterMount={async () => {
+                    await handleRetryContainerSync();
+                  }}
                   isVisible={isPreviewVisible}
                   forceResetup={false}
                   onTerminalReady={handleTerminalReady}

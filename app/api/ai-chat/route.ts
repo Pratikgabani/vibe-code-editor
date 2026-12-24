@@ -78,7 +78,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (rawBodyText.length > MAX_CHAT_REQUEST_BYTES) {
+    if (Buffer.byteLength(rawBodyText, "utf8") > MAX_CHAT_REQUEST_BYTES) {
       logFailure("validation", 413, "Request body exceeds byte budget");
       return NextResponse.json(
         {

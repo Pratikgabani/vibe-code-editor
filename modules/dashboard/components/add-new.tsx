@@ -13,29 +13,33 @@ import { toast } from "@/components/ui/toast";
 
 const AddNewButton = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [selectedTemplate, setSelectedTemplate] = useState<{
-    title: string;
-    description?: string;
-    template: "NEXTJS" | "REACT" | "EXPRESS" | "ANGULAR" | "VUE" | "HONO" | null
-  } | null>(null);
-
   const router = useRouter();
 
-  const handleSubmit = async(data:{
+  const handleSubmit = async (data: {
     title: string;
     description?: string;
-    template: "NEXTJS" | "REACT" | "EXPRESS" | "ANGULAR" | "VUE" | "HONO" 
-  })=>{
-    setSelectedTemplate(data)
-
-    const res = await createPlayground(data)
-    toast.add({
-      title: "Playground created successfully",
-      type: "success",
-    })
-    setIsModalOpen(false)
-    router.push(`/playground/${res?.id}`)
-  }
+    template: "NEXTJS" | "REACT" | "EXPRESS" | "ANGULAR" | "VUE" | "HONO";
+  }) => {
+    try {
+      const res = await createPlayground(data);
+      if (!res?.id) {
+        throw new Error("Server did not return a playground ID");
+      }
+      toast.add({
+        title: "Playground created successfully",
+        type: "success",
+      });
+      setIsModalOpen(false);
+      router.refresh();
+      router.push(`/playground/${res.id}`);
+    } catch (error) {
+      console.error("Failed to create playground:", error);
+      toast.add({
+        title: "Failed to create playground",
+        type: "error",
+      });
+    }
+  };
 
   return (
     <>

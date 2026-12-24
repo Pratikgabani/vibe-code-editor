@@ -31,7 +31,9 @@ export const createPlayground = async (data: {
   const user = await requireAuthenticatedUser();
 
   try {
-    return await createOwnedPlayground(user.id, data);
+    const playground = await createOwnedPlayground(user.id, data);
+    revalidatePath("/dashboard");
+    return playground;
   } catch (error) {
     console.error("Error creating playground:", error);
     throw error;

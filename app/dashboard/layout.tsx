@@ -6,20 +6,20 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
     const playgroundData = await getAllPlaygroundForUser()
 
-    const technologyIconMap : Record<string , string> = {
-        REACT : "ZAP",
-        NEXTJS : "Lightbulb",
+    const technologyIconMap: Record<string, string> = {
+        REACT: "Zap",
+        NEXTJS: "Lightbulb",
         EXPRESS: "Database",
         VUE: "Compass",
-        HONO:"FlameIcon",
-        ANGULAR:"Terminal"
+        HONO: "FlameIcon",
+        ANGULAR: "Terminal"
     }
 
-    const formattedPlaygroundData = playgroundData?.map((item) => ({
+    const formattedPlaygroundData = (playgroundData ?? []).map((item) => ({
         id: item.id,
-        name : item.title,
+        name: item.title,
         starred: item.Starmark?.[0]?.isMarked || false,
-        icon : technologyIconMap[item.template] || "Code2"
+        icon: technologyIconMap[item.template] || "Code2"
     }))
 
 
@@ -28,7 +28,6 @@ export default async function DashboardLayout({ children }: { children: React.Re
     return (
         <SidebarProvider>
             <div className="min-h-screen w-full overflow-x-hidden flex">
-                {/* @ts-ignore */}
                 <DashboardSidebar initialPlaygroundData={formattedPlaygroundData} />
                 <main className="flex-1">
                     {children}

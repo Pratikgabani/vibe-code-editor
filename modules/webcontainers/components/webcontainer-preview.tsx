@@ -30,6 +30,7 @@ interface WebContainerPreviewProps {
   instance: WebContainer | null;
   writeFileSync: (path: string, content: string) => Promise<void>;
   onRetryBoot?: () => Promise<void>;
+  onReconcileAfterMount?: () => Promise<void>;
   isVisible?: boolean;
   forceResetup?: boolean;
   onTerminalReady?: (handle: TerminalRef | null) => void;
@@ -46,6 +47,7 @@ const WebContainerPreview: React.FC<WebContainerPreviewProps> = ({
   instance,
   isLoading,
   onRetryBoot,
+  onReconcileAfterMount,
   isVisible = true,
   forceResetup = false,
   onTerminalReady,
@@ -110,11 +112,7 @@ const WebContainerPreview: React.FC<WebContainerPreviewProps> = ({
 
       setIsSetupInProgress(true);
       setSetupError(null);
-      if (mode !== "restart-server") {
-        onServerUrlChangeRef.current(null);
-      } else {
-        onServerUrlChangeRef.current(null);
-      }
+      onServerUrlChangeRef.current(null);
 
       await executePreviewSetup({
         manager: webContainerManager,
@@ -132,6 +130,10 @@ const WebContainerPreview: React.FC<WebContainerPreviewProps> = ({
           return templateDataRef.current;
         },
         onReconcileAfterMount: async () => {
+          if (onReconcileAfterMount) {
+            await onReconcileAfterMount();
+            return;
+          }
           await useFileExplorer
             .getState()
             .reconcileContainer(
@@ -167,7 +169,7 @@ const WebContainerPreview: React.FC<WebContainerPreviewProps> = ({
         },
       });
     },
-    []
+    [onReconcileAfterMount]
   );
 
   // Trigger initial setup once per (playgroundId, sessionId) when instance and templateData are ready
