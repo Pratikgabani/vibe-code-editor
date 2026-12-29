@@ -51,6 +51,7 @@
     "modules/playground/lib/ai-suggestion-controller.ts",
     "modules/playground/lib/ai-chat-utils.ts",
     "modules/playground/lib/ai-chat-controller.ts",
+    "modules/playground/components/chat-markdown.tsx",
     "modules/webcontainers/lib/webcontainer-manager.ts",
     "modules/webcontainers/lib/preview-runner.ts",
     "modules/webcontainers/lib/terminal-utils.ts",

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot,
   Check,
@@ -44,6 +44,7 @@ import {
   type ApplyCodeInput,
   type ApplyCodeOutcome,
 } from "@/modules/playground/lib/ai-chat-utils";
+import { ChatMarkdown } from "@/modules/playground/components/chat-markdown";
 import type { EditorActiveSnapshot } from "@/modules/playground/components/playground-editor";
 
 interface AIChatSidePanelProps {
@@ -75,6 +76,20 @@ interface AIChatSidePanelProps {
     language: string;
     content: string;
   } | null;
+}
+
+const DEFAULT_CHAT_PANEL_WIDTH = 420;
+const MIN_CHAT_PANEL_WIDTH = 320;
+const MAX_CHAT_PANEL_WIDTH = 900;
+const RESIZE_STEP_PX = 24;
+
+function clampChatPanelWidth(width: number, viewportWidth?: number): number {
+  const maxByViewport =
+    typeof viewportWidth === "number" && viewportWidth > 0
+      ? Math.max(MIN_CHAT_PANEL_WIDTH, Math.floor(viewportWidth * 0.85))
+      : MAX_CHAT_PANEL_WIDTH;
+  const maxWidth = Math.min(MAX_CHAT_PANEL_WIDTH, maxByViewport);
+  return Math.max(MIN_CHAT_PANEL_WIDTH, Math.min(maxWidth, Math.round(width)));
 }
 
 const STARTER_PROMPTS = [
@@ -145,8 +160,82 @@ export const AIChatSidePanel: React.FC<AIChatSidePanelProps> = ({
 }) => {
   const [input, setInput] = useState("");
   const [copiedBlockKey, setCopiedBlockKey] = useState<string | null>(null);
+  const [panelWidth, setPanelWidth] = useState<number>(DEFAULT_CHAT_PANEL_WIDTH);
+  const [isResizing, setIsResizing] = useState(false);
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  const stopResizing = useCallback(() => {
+    dragStateRef.current = null;
+    setIsResizing(false);
+    document.body.style.userSelect = "";
+    document.body.style.cursor = "";
+  }, []);
+
+  const handleResizePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragStateRef.current = { startX: e.clientX, startWidth: panelWidth };
+      setIsResizing(true);
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "ew-resize";
+    },
+    [panelWidth]
+  );
+
+  const handleResizePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      const nextWidth = clampChatPanelWidth(
+        drag.startWidth + (drag.startX - e.clientX),
+        window.innerWidth
+      );
+      setPanelWidth(nextWidth);
+    },
+    []
+  );
+
+  const handleResizePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      stopResizing();
+    },
+    [stopResizing]
+  );
+
+  const handleResizeKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setPanelWidth((prev) => clampChatPanelWidth(prev + RESIZE_STEP_PX, window.innerWidth));
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setPanelWidth((prev) => clampChatPanelWidth(prev - RESIZE_STEP_PX, window.innerWidth));
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        setPanelWidth(clampChatPanelWidth(MAX_CHAT_PANEL_WIDTH, window.innerWidth));
+      } else if (e.key === "End") {
+        e.preventDefault();
+        setPanelWidth(MIN_CHAT_PANEL_WIDTH);
+      }
+    },
+    []
+  );
+
+  // Re-clamp panel width when the browser viewport shrinks
+  useEffect(() => {
+    const handleWindowResize = () => {
+      setPanelWidth((prev) => clampChatPanelWidth(prev, window.innerWidth));
+    };
+    window.addEventListener("resize", handleWindowResize);
+    return () => window.removeEventListener("resize", handleWindowResize);
+  }, []);
 
   // Auto-scroll smoothly as messages stream
   useEffect(() => {
@@ -159,8 +248,9 @@ export const AIChatSidePanel: React.FC<AIChatSidePanelProps> = ({
       if (copiedTimerRef.current) {
         clearTimeout(copiedTimerRef.current);
       }
+      stopResizing();
     };
-  }, []);
+  }, [stopResizing]);
 
   const buildCurrentContext = (): {
     activeFile?: ActiveFileChatContext;
@@ -313,8 +403,39 @@ export const AIChatSidePanel: React.FC<AIChatSidePanelProps> = ({
         side="right"
         showOverlay={false}
         data-non-modal="true"
-        className="flex h-svh w-full flex-col gap-0 border-l border-border p-0 sm:w-[400px] sm:max-w-[400px] lg:w-[420px] lg:max-w-[420px]"
+        style={
+          {
+            "--chat-panel-width": `${panelWidth}px`,
+          } as React.CSSProperties
+        }
+        className={cn(
+          "flex h-svh w-full flex-col gap-0 border-l border-border p-0 data-[side=right]:sm:w-(--chat-panel-width) data-[side=right]:sm:max-w-(--chat-panel-width)",
+          isResizing && "transition-none"
+        )}
       >
+        {/* Left-edge horizontal resize handle (desktop / sm+) */}
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label="Resize AI chat panel"
+          aria-valuemin={MIN_CHAT_PANEL_WIDTH}
+          aria-valuemax={MAX_CHAT_PANEL_WIDTH}
+          aria-valuenow={panelWidth}
+          title="Drag to resize (double-click to reset)"
+          onPointerDown={handleResizePointerDown}
+          onPointerMove={handleResizePointerMove}
+          onPointerUp={handleResizePointerUp}
+          onPointerCancel={handleResizePointerUp}
+          onDoubleClick={() => setPanelWidth(DEFAULT_CHAT_PANEL_WIDTH)}
+          onKeyDown={handleResizeKeyDown}
+          className={cn(
+            "group absolute inset-y-0 -left-1 z-20 hidden w-2 cursor-ew-resize touch-none items-center justify-center focus-visible:outline-none sm:flex",
+            "before:h-full before:w-px before:bg-transparent before:transition-colors",
+            "hover:before:bg-primary focus-visible:before:bg-primary",
+            isResizing && "before:bg-primary"
+          )}
+        />
         <SheetHeader className="border-b px-4 py-3 pr-12">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -440,14 +561,7 @@ export const AIChatSidePanel: React.FC<AIChatSidePanelProps> = ({
                             {segments.map((seg, idx) => {
                               const blockKey = `${msg.id}-${idx}`;
                               if (seg.type === "text") {
-                                return (
-                                  <div
-                                    key={blockKey}
-                                    className="whitespace-pre-wrap break-words"
-                                  >
-                                    {seg.text}
-                                  </div>
-                                );
+                                return <ChatMarkdown key={blockKey} text={seg.text} />;
                               }
 
                               if (seg.isTerminalCommand) {

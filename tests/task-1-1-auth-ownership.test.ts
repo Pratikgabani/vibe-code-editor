@@ -219,20 +219,27 @@ export async function runTask11SecurityTests(compiledRoot: string) {
       });
       assert.equal(authRouteAllowed.status, 200);
 
-      // "/" must remain protected behind authentication
+      // "/" is public so unauthenticated visitors see the landing page
       const homeUnauth = evaluateProxyAuth({
         nextUrl: new URL("http://localhost:3000/"),
         isLoggedIn: false,
       });
-      assert.equal(homeUnauth.status, 307);
-      assert.equal(homeUnauth.headers.get("location"), "http://localhost:3000/auth/sign-in");
+      assert.equal(homeUnauth.status, 200);
 
+      // "/dashboard" and "/playground/[id]" must remain protected behind authentication
       const dashUnauth = evaluateProxyAuth({
         nextUrl: new URL("http://localhost:3000/dashboard"),
         isLoggedIn: false,
       });
       assert.equal(dashUnauth.status, 307);
       assert.equal(dashUnauth.headers.get("location"), "http://localhost:3000/auth/sign-in");
+
+      const playgroundUnauth = evaluateProxyAuth({
+        nextUrl: new URL("http://localhost:3000/playground/pg-user-a"),
+        isLoggedIn: false,
+      });
+      assert.equal(playgroundUnauth.status, 307);
+      assert.equal(playgroundUnauth.headers.get("location"), "http://localhost:3000/auth/sign-in");
 
       const homeAuth = evaluateProxyAuth({
         nextUrl: new URL("http://localhost:3000/"),

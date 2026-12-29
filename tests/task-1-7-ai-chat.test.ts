@@ -658,6 +658,44 @@ export async function runTask17AIChatTests(compiledRoot: string) {
       assert.equal(stopController.getState().messages[1]?.status, "stopped");
     }
 
+    // ------------------------------------------------------------
+    // 7. Safe Chat Markdown Parsing & XSS Link Rejection
+    // ------------------------------------------------------------
+    {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const chatMd = require(path.join(
+        compiledRoot,
+        "modules/playground/components/chat-markdown.js"
+      ));
+
+      const blocks = chatMd.parseMarkdownBlocks(
+        "### What the file does\n\n**File:** `app/page.tsx`\n\n- First item\n- Second item\n\n1. Step one\n2. Step two\n\n> Note here\n\n---"
+      );
+      assert.deepEqual(
+        blocks.map((b: { type: string }) => b.type),
+        ["heading", "paragraph", "unordered-list", "ordered-list", "blockquote", "hr"]
+      );
+      assert.equal(blocks[0].level, 3);
+      assert.equal(blocks[0].text, "What the file does");
+      assert.deepEqual(blocks[2].items, ["First item", "Second item"]);
+      assert.deepEqual(blocks[3].items, ["Step one", "Step two"]);
+
+      const inline = chatMd.parseInlineMarkdown(
+        "**Bold** and *italic* with `const a = *1*`, [Docs](https://nextjs.org/docs) and [Evil](javascript:alert(1)) plus **unclosed"
+      );
+      assert.equal(inline[0].type, "bold");
+      assert.ok(inline.some((t: { type: string; value?: string }) => t.type === "italic"));
+      assert.ok(inline.some((t: { type: string; value?: string }) => t.type === "code" && t.value === "const a = *1*"));
+      assert.ok(inline.some((t: { type: string; href?: string }) => t.type === "link" && t.href === "https://nextjs.org/docs"));
+      assert.equal(
+        inline.some((t: { type: string; href?: string }) => t.type === "link" && String(t.href).includes("javascript:")),
+        false
+      );
+      assert.ok(
+        inline.some((t: { type: string; value?: string }) => t.type === "text" && String(t.value).includes("**unclosed"))
+      );
+    }
+
     console.log("ALL TASK 1.7 AI CHAT & STREAMING TESTS PASSED");
   } finally {
     restore();

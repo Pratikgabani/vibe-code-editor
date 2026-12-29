@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import Link from "next/link";
 import { useTheme } from "next-themes";
 import { LogOut, Moon, Sun, User } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -66,7 +67,19 @@ export function LandingThemeToggle() {
 
 export function LandingUserMenu() {
   const user = useCurrentUser();
-  if (!user) return null;
+  if (!user) {
+    return (
+      <Button
+        nativeButton={false}
+        variant="ghost"
+        size="sm"
+        render={<Link href="/auth/sign-in" />}
+        className="h-8 px-2.5 text-xs font-medium text-[var(--landing-muted)] hover:bg-[var(--landing-elevated)] hover:text-[var(--landing-text)]"
+      >
+        Sign in
+      </Button>
+    );
+  }
 
   const initials = getInitials(user.name, user.email);
 
